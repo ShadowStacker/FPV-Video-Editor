@@ -26,12 +26,12 @@ card) or keeps the original size, can smooth it to 60 fps, and saves an MP4.
 GETTING IT (Windows 10/11)
 --------------------------
 Download from  https://github.com/ShadowStacker/FPV-Video-Editor/releases/latest
-(the file names carry the version, for example 1.6.1)
-  FPV-DVR-Stitcher-1.6.1.exe          One file with everything built in - just
+(the file names carry the version, for example 1.7.0)
+  FPV-DVR-Stitcher-1.7.0.exe          One file with everything built in - just
                                       run it. Takes a few seconds to open.
                                       Downloads the AI add-on (~70 MB) the
                                       first time you use AI.
-  FPV-DVR-Stitcher-1.6.1-windows.zip  Same program, starts faster, AI add-on
+  FPV-DVR-Stitcher-1.7.0-windows.zip  Same program, starts faster, AI add-on
                                       included.
                                 Unzip and run "FPV DVR Stitcher.exe", keeping
                                 the other files and the "ai" folder next to it.
@@ -76,20 +76,32 @@ Preview player   Space (or the play button) plays the preview. |< and >| step
                  parts, joined like the export; "Original" plays the recording.
                  The larger-window button (or double-click the picture) opens a
                  bigger preview. The list and the timeline follow the playback.
-Moving a cut     Select a row: a black box marks it on the timeline. Drag the
-                 box's left or right edge; the preview shows the frame at the
-                 cut, and the neighbouring part follows. After dragging, the
-                 arrow keys move that cut by one frame (Shift: 1 second); Esc
-                 stops. Or double-click a Start or End time in the list and type
-                 a new one (like 14:35.200), then press Enter.
+Markers         Every boundary between two parts has a marker on the timeline:
+                 orange = a split you made, grey = a cut found by Analyse.
+Moving a cut     Drag its marker (the tab or the line). The parts either side
+                 follow, and the preview shows the last frame before the cut
+                 beside the first frame after it. It snaps to the playhead,
+                 chapter flags and the start of each file; hold Alt to drag
+                 freely, or untick Snap in the toolbar above the timeline.
+                 Click a marker to select it (blue): arrow keys nudge it one
+                 frame (Shift: 1 second), Delete removes it (joins the two
+                 parts), Esc deselects it, [ and ] jump to the previous / next
+                 marker. Right-click a marker for more: remove it, move it to
+                 the playhead, nudge it, add a chapter there, play around it.
+                 Or double-click a Start or End time in the list and type a
+                 new one (like 14:35.200), then press Enter.
+Keep / Cut       Double-click a part on the timeline (or a row in the list).
 Zoom             Mouse wheel over the timeline zooms in around the mouse;
-                 Shift+wheel moves sideways. Right-click > "Show the whole
-                 recording" zooms back out.
+                 Shift+wheel moves sideways; when zoomed in, drag the box in
+                 the overview strip at the bottom. Fit (toolbar) zooms out.
+Hover preview    Rest the mouse on the timeline to see a small picture of that
+                 moment and which part it belongs to.
 Edit menu        Also on right-click (timeline or list). Uses the playhead (the
 (right-click)    thin black line = the frame in the preview):
                    Set start here (I) / Set end here (O)   move the selected
                                                            part's start / end
-                   Split here (S)          split the part in two
+                   Split here (S)          split the part under the playhead
+                   Previous / Next cut ([ / ]), Snap on / off
                    Cut / Keep this part (X)
                    Play around this cut (P) plays 3 s either side of the cut,
                                             as it will look in the export

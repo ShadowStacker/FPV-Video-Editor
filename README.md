@@ -40,7 +40,7 @@ into one clean video:
 
 ## Download
 
-Go to **[Releases](../../releases/latest)**. The file names carry the version (for example `1.6.1`):
+Go to **[Releases](../../releases/latest)**. The file names carry the version (for example `1.7.0`):
 
 | File | What it is |
 |---|---|
@@ -68,10 +68,16 @@ DirectX 12 for the models); an NVIDIA RTX card is ideal.
 
 ## The main window
 
-- **Timeline.** The top lane is the signal: green = good, orange = weak / breaking up (always
-  kept), red = no signal (static), purple = post-flight STATS screen. The lower lane shows what goes
-  into the export: blue = kept, grey = cut. ⚠ marks a signal that faded before it was lost. Flags
-  above the lanes are chapters. The thin black line is the playhead (the frame in the preview).
+- **Timeline.** A time ruler runs along the top. The top lane is the signal: green = good, orange
+  = weak / breaking up (always kept), red = no signal (static), purple = post-flight STATS screen.
+  The lower lane shows what goes into the export: blue = kept, grey = cut, with each part's row
+  number. ⚠ marks a signal that faded before it was lost. Flags above the lanes are chapters. Every
+  boundary between two parts has a **marker** (orange = a split you made, grey = a cut found by
+  Analyse). The thin black line is the playhead (the frame in the preview). The strip at the bottom
+  is an overview of the whole recording. Hover over the timeline to see a small preview of that
+  moment.
+- **Timeline toolbar.** Split at playhead, previous / next cut, Snap, zoom out / in, Fit, Undo,
+  and the playhead time.
 - **List.** One row per part: start, end, length, Keep/Cut, what happened, and where it starts in
   the original files. Double-click a row (or press **X**) to switch it between Keep and Cut. For a
   loss of signal, selecting the row shows the last clear frame before it.
@@ -88,25 +94,37 @@ DirectX 12 for the models); an NVIDIA RTX card is ideal.
 - **⤢** (or double-click the picture) opens a larger window.
 - The list and the timeline follow the playback; a zoomed timeline scrolls along.
 
-**Moving cuts**
-- Select a part: a black box marks it on the timeline. **Drag the box's left or right edge**; the
-  neighbouring part follows and the preview shows the frame at the cut. Afterwards the arrow keys
-  nudge that cut by one frame (Shift: 1 second); Esc stops.
+**Moving cuts and splits**
+- **Drag any marker** (grab its tab or its line). The parts either side follow, and the preview
+  shows the last frame before the cut beside the first frame after it. No part gets shorter than
+  0.2 s.
+- While dragging, the marker **snaps** to the playhead, chapter flags and the start of each file,
+  with a dashed line saying what it snapped to. Hold **Alt** to drag freely, or untick **Snap** in
+  the toolbar.
+- Click a marker to select it (it turns blue): the **arrow keys** nudge it by one frame (Shift: 1
+  second), **Delete** removes it and joins the two parts, **Esc** deselects it. **[** and **]** jump
+  to the previous / next marker.
+- **Right-click a marker** for: Remove split (join the two parts), Move it to the playhead, Move the
+  playhead here, Nudge 1 frame earlier / later, Add chapter here, Play around this cut.
+- **Double-click a part** on the timeline to switch it between Keep and Cut.
 - Or **double-click a Start or End time** in the list and type it (like `14:35.200`), Enter to apply.
   Times outside what's possible are refused with the allowed range.
-- **Mouse wheel** zooms the timeline around the mouse; **Shift+wheel** moves along it.
+- **Mouse wheel** zooms the timeline around the mouse; **Shift+wheel** moves along it. When zoomed
+  in, drag the box in the overview strip to move along the recording.
 
 **Edit menu** (also on right-click, on the timeline or the list). Everything uses the playhead:
 
 | Command | Key | |
 |---|---|---|
 | Set start here / Set end here | I / O | Move the selected part's start or end to the playhead |
-| Split here | S | Split the part in two (then cut either half) |
+| Split here | S | Split the part under the playhead in two (then cut either half) |
 | Cut this part / Keep this part | X | |
 | Play around this cut | P | Plays 3 s either side of the nearest cut, as it will look in the export |
 | Add chapter here | C | |
 | Export GIF of this part... | G | The Export GIF / clip window, set to the selected part |
 | Chapters... | | The Chapters window |
+| Previous cut / split, Next cut / split | [ / ] | Jumps the playhead to the marker and selects it |
+| Snap to playhead, chapters and file starts | | Tick box; the same as Snap in the toolbar |
 | Zoom to this part / Show the whole recording | | |
 | Undo | Ctrl+Z | Every edit can be undone |
 | Reset to detected cuts | | Back to what the analysis found (Undo brings your edits back) |
@@ -345,7 +363,7 @@ Long HD-mode files are analysed in parallel chunks, which gives exactly the same
 
 Every push to `main` builds and tests everything on GitHub Actions (download the builds from the run's
 **Artifacts**). To publish a version, create a release whose tag matches `APP_VERSION` in
-`dvr_core.py` (for example `v1.6.1`); the build attaches the downloads and the models to it.
+`dvr_core.py` (for example `v1.7.0`); the build attaches the downloads and the models to it.
 
 | File | Contents |
 |---|---|

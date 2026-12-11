@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 APP_NAME = "FPV DVR Stitcher"
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.7.0"
 
 # ---------------------------------------------------------------------------
 # Detection tuning.  Measured on real analog DVR footage (pure snow vs weak
@@ -205,6 +205,7 @@ class Segment:
     warn: bool = False
     weak_pct: float = 0.0
     flight: int = 0
+    split: bool = False  # the boundary at the start of this part was made by a hand split
 
     @property
     def duration(self) -> float:
@@ -953,7 +954,24 @@ def split_segment(s: Session, i: int, t: float) -> bool:
     _set_range(s, sg, sg.f0, g)
     _set_range(s, new, g, new.f1)
     new.warn = False
+    new.split = True
     s.segments.insert(i + 1, new)
+    s.edited = True
+    _refresh(s)
+    return True
+
+
+def join_segments(s: Session, k: int) -> bool:
+    """Remove the boundary at the start of part k: it joins the part before it. The joined
+    part keeps the earlier part's Keep/Cut; it counts as signal if either half was."""
+    if not 0 < k < len(s.segments):
+        return False
+    a, b = s.segments[k - 1], s.segments[k]
+    if a.kind != "signal" and b.kind == "signal":
+        a.kind = "signal"
+    _set_range(s, a, a.f0, b.f1)
+    a.weak_pct = 0.0
+    del s.segments[k]
     s.edited = True
     _refresh(s)
     return True

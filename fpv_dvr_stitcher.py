@@ -40,10 +40,21 @@ COL_BG = "#ffffff"
 COL_FLAG = "#1e6b2f"
 COL_FLAG_MINE = "#6f42c1"
 COL_EDGE = "#005fb8"
+COL_EDGE_HOVER = "#3d8fe0"
+COL_SPLIT = "#e8620c"        # marker of a split you made
+COL_MARK = "#6d6d6d"         # marker of a cut found by Analyse
+COL_GOOD_PALE, COL_WEAK_PALE, COL_SNOW_PALE = "#97cea2", "#f7cf8f", "#e39a95"
 PREVIEW_W, PREVIEW_H = 320, 240
 X0 = 10                    # timeline margin (px)
-Y_SIG, Y_EXP, LANE_H = 16, 60, 22
-EDGE_GRAB = 6              # px either side of a cut that grabs it
+RULER_H = 20               # time ruler at the top of the timeline
+Y_FLAG, Y_GRIP = 22, 36    # chapter flags, marker grips
+Y_SIG, Y_EXP, LANE_H = 48, 92, 22
+Y_OV, OV_H = 134, 10       # overview strip of the whole recording
+TIMELINE_H = 148
+MARK_GRAB = 6              # px either side of a marker that grabs it
+SNAP_PX = 8                # markers snap to things this close (px)
+TIP_W = 176                # hover preview width (px)
+RULER_STEPS = (0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600)
 SPEED_LABELS = {"½×": 0.5, "1×": 1.0, "2×": 2.0, "4×": 4.0, "8×": 8.0}
 MODES = ("As exported", "Original")
 EDIT_KEYS = {"i": "start", "o": "end", "s": "split", "x": "toggle", "p": "around", "c": "chapter", "g": "gif"}
@@ -76,7 +87,7 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         root.title(f"{dc.APP_NAME} {dc.APP_VERSION}")
-        root.geometry("1180x820")
+        root.geometry("1180x880")
         root.minsize(900, 640)
         self.files: list[str] = []
         self.session: dc.Session | None = None
@@ -88,7 +99,14 @@ class App:
         self.preview_t: float | None = None          # moment shown in the preview (used by Enhance)
         self.play_t = 0.0                            # playhead (session time)
         self.view: tuple[float, float] | None = None # zoomed timeline range (None = whole recording)
-        self.active_edge: str | None = None          # "start" / "end" of the selected part, nudged by arrows
+        self.sel_mark: int | None = None             # selected marker k (start of part k), nudged by arrows
+        self.hover_mark: int | None = None
+        self.snap_guide = None                       # (time, what) while a dragged marker is snapped
+        self.v_snap = tk.BooleanVar(value=True)
+        self.tip = None                              # hover preview window
+        self.tip_req = 0
+        self._tip_job = None
+        self._tip_img = None
         self.drag = None
         self.history: list = []                      # undo snapshots
         self.player: pl.Player | None = None
@@ -165,6 +183,7 @@ class App:
         self.menu_enh, self.menu_help = em, hm
         self.ctx_menu = tk.Menu(self.root, tearoff=0, postcommand=lambda: self._menu_items(self.ctx_menu))
         self._fill_edit_menu(self.ctx_menu)
+        self.mark_menu = tk.Menu(self.root, tearoff=0)
         self.root.config(menu=mb)
 
     def _fill_edit_menu(self, m: tk.Menu):
@@ -173,6 +192,10 @@ class App:
         m.add_command(label="Split here", accelerator="S", command=lambda: self.act("split"))
         m.add_command(label="Cut this part", accelerator="X", command=lambda: self.act("toggle"))
         m.add_command(label="Play around this cut", accelerator="P", command=lambda: self.act("around"))
+        m.add_separator()
+        m.add_command(label="Previous cut / split", accelerator="[", command=lambda: self.jump_mark(-1))
+        m.add_command(label="Next cut / split", accelerator="]", command=lambda: self.jump_mark(1))
+        m.add_checkbutton(label="Snap to playhead, chapters and file starts", variable=self.v_snap)
         m.add_separator()
         m.add_command(label="Add chapter here", accelerator="C", command=lambda: self.act("chapter"))
         m.add_command(label="Chapters...", command=lambda: self.act("chapters"))
@@ -349,7 +372,19 @@ class App:
         # timeline
         tf = ttk.Frame(r, padding=(10, 4))
         tf.pack(fill="x")
-        self.cv = tk.Canvas(tf, height=104, bg=COL_BG, highlightthickness=1, highlightbackground="#bbbbbb",
+        tb = ttk.Frame(tf)
+        tb.pack(fill="x", pady=(0, 3))
+        for txt, cmd in (("✂ Split at playhead", lambda: self.act("split")),
+                         ("◀ Prev cut", lambda: self.jump_mark(-1)), ("Next cut ▶", lambda: self.jump_mark(1)),
+                         ("−", lambda: self.zoom(1.6)), ("+", lambda: self.zoom(1 / 1.6)),
+                         ("Fit", lambda: self.act("zoomall")), ("↶ Undo", lambda: self.act("undo"))):
+            kw = {"width": 3 if len(txt) == 1 else 0}
+            ttk.Button(tb, text=txt, style="Tool.TButton", command=cmd, **kw).pack(side="left", padx=(0, 4))
+            if txt == "Next cut ▶":
+                ttk.Checkbutton(tb, text="Snap", variable=self.v_snap).pack(side="left", padx=(6, 12))
+        self.timecode = ttk.Label(tb, text="", font=("Segoe UI", 9, "bold"))
+        self.timecode.pack(side="right")
+        self.cv = tk.Canvas(tf, height=TIMELINE_H, bg=COL_BG, highlightthickness=1, highlightbackground="#bbbbbb",
                             takefocus=1)
         self.cv.pack(fill="x")
         self.cv.bind("<Configure>", lambda e: self.draw_timeline())
@@ -357,6 +392,7 @@ class App:
         self.cv.bind("<B1-Motion>", self.on_drag)
         self.cv.bind("<ButtonRelease-1>", self.on_release)
         self.cv.bind("<Motion>", self.on_hover)
+        self.cv.bind("<Leave>", self.on_leave)
         self.cv.bind("<Double-Button-1>", self.on_timeline_double)
         self.cv.bind("<Button-3>", self.on_timeline_menu)
         self.cv.bind("<MouseWheel>", self.on_wheel)
@@ -430,7 +466,7 @@ class App:
         self.sel_seg = None
         self.history = []
         self.view = None
-        self.active_edge = None
+        self.sel_mark = None
         self.play_t = 0.0
         self._chapters_cache = None
         self.btn_ex.configure(state="disabled")
@@ -713,6 +749,15 @@ class App:
                     _, req, png = msg
                     if req == self.thumb_req and self.player is None:
                         self._show_png(png)
+                elif kind == "pair":
+                    _, req, img, cap = msg
+                    if req == self.thumb_req and self.player is None and img is not None:
+                        self._show_img(img)
+                        self.prev_cap.configure(text=cap)
+                elif kind == "tip":
+                    _, req, img, text, xr = msg
+                    if req == self.tip_req and self.drag is None:
+                        self._show_tip(img, text, xr)
         except queue.Empty:
             pass
         self.root.after(80, self._poll)
@@ -749,17 +794,21 @@ class App:
         messagebox.showinfo("Keyboard shortcuts", (
             "Space\tplay / pause the preview\n"
             "← →\tone frame back / forward (Shift: 1 second)\n"
-            "\twhile a cut is highlighted blue (after dragging it), move that cut instead\n"
-            "Esc\tstop moving the cut\n"
+            "\twhile a marker is selected (blue), move that marker instead\n"
+            "[ / ]\tjump to the previous / next cut or split and select its marker\n"
+            "Delete\tremove the selected marker (joins the two parts)\n"
+            "Esc\tdeselect the marker\n"
             "I / O\tset the start / end of the selected part at the playhead\n"
-            "S\tsplit the selected part at the playhead\n"
+            "S\tsplit at the playhead\n"
             "X\tcut / keep the selected part\n"
             "P\tplay 3 seconds either side of the nearest cut\n"
             "C\tadd a chapter at the playhead\n"
             "G\texport a GIF (or WebP / MP4 clip) of the selected part\n"
             "Ctrl+Z\tundo\n\n"
-            "Timeline: drag the black box's edges to move a cut, scroll to zoom, Shift+scroll to move "
-            "sideways, right-click for the Edit menu."))
+            "Timeline: every cut has a marker (orange = your split, grey = found by Analyse). Drag a marker to "
+            "move it; it snaps to the playhead, chapters and file starts (hold Alt to drag freely). Right-click "
+            "a marker for its options. Double-click a part to cut / keep it. Scroll to zoom, Shift+scroll to "
+            "move sideways, or drag the box in the overview strip at the bottom."))
 
     # ------------------------------------------------------------- table
     def fill_table(self):
@@ -809,7 +858,7 @@ class App:
         if i == self.sel_seg:
             return
         self.sel_seg = i
-        self.active_edge = None
+        self.sel_mark = None
         self.pause()
         self.draw_timeline()
         sg = s.segments[i]
@@ -853,7 +902,7 @@ class App:
             return
         self.pause()
         self.sel_seg = i
-        self.active_edge = None
+        self.sel_mark = None
         self._select_row(i)
         bbox = self.tv.bbox(str(i), "#2" if which == "start" else "#3")
         if not bbox:
@@ -950,18 +999,19 @@ class App:
             self.pause()
             self.push_undo()
             got = dc.move_edge(s, i, a, self.play_t)
-            self.active_edge = a
+            self.sel_mark = i if a == "start" else i + 1
             self.status.configure(text=f"{a.capitalize()} of row {i + 1} at {dc.fmt_time(got, True)}. Arrow keys "
                                        f"nudge it one frame (Shift: 1 s); Esc to stop.")
             self.after_edit()
         elif a == "split":
             self.pause()
             self.push_undo()
+            i = s.segment_at(self.play_t)              # always the part under the playhead
             if dc.split_segment(s, i, self.play_t):
                 self.sel_seg = i + 1
-                self.active_edge = None
-                self.status.configure(text=f"Split at {dc.fmt_time(s.segments[i + 1].t0, True)}. "
-                                           f"Double-click either part to cut it.")
+                self.sel_mark = i + 1
+                self.status.configure(text=f"Split at {dc.fmt_time(s.segments[i + 1].t0, True)}. Drag its orange "
+                                           f"marker to move it; double-click either part to cut it.")
                 self.after_edit()
             else:
                 self.history.pop()
@@ -995,14 +1045,14 @@ class App:
                 return
             self.pause()
             dc.restore(s, self.history.pop())
-            self.active_edge = None
+            self.sel_mark = None
             self.status.configure(text="Undone.")
             self.after_edit()
         elif a == "reset":
             self.pause()
             self.push_undo()
             dc.reset_edits(s)
-            self.active_edge = None
+            self.sel_mark = None
             self.status.configure(text="Back to the detected cuts (Undo brings your edits back).")
             self.after_edit()
 
@@ -1051,8 +1101,8 @@ class App:
         if self.session is None or not self._our_window(ev.widget):
             return None
         if ev.keysym == "Escape":
-            if self.active_edge:
-                self.active_edge = None
+            if self.sel_mark is not None:
+                self.sel_mark = None
                 self.draw_timeline()
             return None
         if self._typing(ev.widget) or ev.state & 0x4:        # Ctrl held: leave it to other shortcuts
@@ -1068,8 +1118,14 @@ class App:
             return "break"
         if k in ("Left", "Right"):
             if ev.widget is self.tv:
-                return None if not self.active_edge else self._nudge(k, ev)
+                return None if self.sel_mark is None else self._nudge(k, ev)
             return self._nudge(k, ev)
+        if k in ("bracketleft", "bracketright"):
+            self.jump_mark(-1 if k == "bracketleft" else 1)
+            return "break"
+        if k == "Delete" and self.sel_mark is not None:
+            self.join_mark(self.sel_mark)
+            return "break"
         a = EDIT_KEYS.get(k.lower()) if len(k) == 1 else None
         if a:
             self.act(a)
@@ -1080,24 +1136,11 @@ class App:
         s = self.session
         d = -1 if k == "Left" else 1
         big = bool(ev.state & 0x1)
-        if self.active_edge and self.sel_seg is not None and not self._locked():
-            self.pause()
-            sg = s.segments[self.sel_seg]
-            cur = sg.t0 if self.active_edge == "start" else sg.t1
+        if self.sel_mark is not None and 0 < self.sel_mark < len(s.segments):
             if big:
-                target = cur + d
+                self.nudge_mark(self.sel_mark, seconds=float(d))
             else:
-                g = s.nearest_frame_start(cur)
-                g = int(np.clip(g + d, 0, s.n - 1))
-                target = float(s.t[g])
-            self.push_undo()
-            got = dc.move_edge(s, self.sel_seg, self.active_edge, target)
-            if got is not None:
-                self.status.configure(text=f"{self.active_edge.capitalize()} of row {self.sel_seg + 1} at "
-                                           f"{dc.fmt_time(got, True)}. Arrow keys nudge it one frame "
-                                           f"(Shift: 1 s); Esc to stop.")
-                self.after_edit()
-                self.show_edge(self.sel_seg, self.active_edge)
+                self.nudge_mark(self.sel_mark, frames=d)
         else:
             self.step(d * (int(round(s.frames_for(1.0))) if big else 1))
         return "break"
@@ -1242,7 +1285,7 @@ class App:
             self.status.configure(text="Nothing to play: every part is cut." if exported else "Nothing to play.")
             return
         self.player = p
-        self.active_edge = None
+        self.sel_mark = None
         self.btn_play.configure(text="❚❚")
         if self.pop is not None:
             self.pop_btn.configure(text="❚❚")
@@ -1402,37 +1445,276 @@ class App:
         s = self.session
         return float(min(max(0.0, a + (x - X0) / w * (b - a)), s.duration - 1e-3))
 
-    def _edge_at(self, x: float) -> str | None:
+    # ---- markers (the boundaries between parts) ------------------------
+    def _mark_at(self, x: float, y: float) -> int | None:
+        """Index k of the part whose start boundary is under (x, y), or None."""
         s = self.session
-        if s is None or self.sel_seg is None or self.sel_seg >= len(s.segments):
+        if s is None or not Y_GRIP - 3 <= y <= Y_EXP + LANE_H + 4:
             return None
-        sg = s.segments[self.sel_seg]
-        ds = abs(x - self._tx(sg.t0)) if self.sel_seg > 0 else 1e9
-        de = abs(x - self._tx(sg.t1)) if self.sel_seg < len(s.segments) - 1 else 1e9
-        if min(ds, de) > EDGE_GRAB:
-            return None
-        return "start" if ds <= de else "end"
+        grab = MARK_GRAB + (2 if y < Y_SIG else 0)
+        best, bd = None, grab + 0.5
+        a, b = self._view()
+        for k in range(1, len(s.segments)):
+            t = s.segments[k].t0
+            if a <= t <= b:
+                d = abs(self._tx(t) - x)
+                if d < bd:
+                    best, bd = k, d
+        return best
 
+    def _mark_name(self, k: int) -> str:
+        return "Your split" if self.session.segments[k].split else "Cut"
+
+    def _snap(self, k: int, t: float, free: bool) -> float:
+        """Pull a marker being dragged onto the playhead, a chapter or the start of a file."""
+        s = self.session
+        self.snap_guide = None
+        if free or not self.v_snap.get():
+            return t
+        lim = dc.edge_limits(s, k, "start")
+        if lim is None:
+            return t
+        cands = [(self.play_t, "the playhead")]
+        cands += [(c["at"], f"chapter \"{c['name']}\"") for c in self._chapters()]
+        cands += [(c.offset, f"the start of {os.path.basename(c.path)}") for c in s.clips[1:]]
+        best, bd = None, SNAP_PX + 0.5
+        x = self._tx(t)
+        for ct, what in cands:
+            d = abs(self._tx(ct) - x)
+            if d < bd and lim[0] - 1e-3 <= ct <= lim[1] + 1e-3:
+                best, bd = (ct, what), d
+        if best is None:
+            return t
+        self.snap_guide = best
+        return best[0]
+
+    def move_mark(self, k: int, t: float) -> float | None:
+        """Move marker k (the start of part k, the end of part k - 1) to t, with Undo."""
+        s = self.session
+        if s is None or self._locked() or not 0 < k < len(s.segments):
+            return None
+        self.pause()
+        self.push_undo()
+        before = s.segments[k].t0
+        got = dc.move_edge(s, k, "start", t)
+        if got is None or abs(got - before) < 1e-9:
+            self.history.pop()
+            return got
+        self.sel_mark = k
+        self.status.configure(text=f"{self._mark_name(k)} at {dc.fmt_time(got, True)} (between rows {k} and {k + 1}). "
+                                   f"Arrow keys nudge it one frame (Shift: 1 s), Delete removes it, Esc to stop.")
+        self.after_edit()
+        self.show_pair(k)
+        return got
+
+    def nudge_mark(self, k: int, frames: int = 0, seconds: float = 0.0):
+        s = self.session
+        if s is None or not 0 < k < len(s.segments):
+            return
+        cur = s.segments[k].t0
+        if seconds:
+            target = cur + seconds
+        else:
+            g = int(np.clip(s.nearest_frame_start(cur) + frames, 0, s.n - 1))
+            target = float(s.t[g])
+        self.move_mark(k, target)
+
+    def join_mark(self, k: int):
+        """Remove marker k: the two parts either side become one."""
+        s = self.session
+        if s is None or self._locked() or not 0 < k < len(s.segments):
+            return
+        self.pause()
+        self.push_undo()
+        was_split = s.segments[k].split
+        dc.join_segments(s, k)
+        sg = s.segments[k - 1]
+        self.sel_mark = None
+        self.sel_seg = k - 1
+        self.status.configure(text=f"{'Split removed' if was_split else 'Cut removed'}: rows {k} and {k + 1} are now "
+                                   f"one part ({dc.fmt_time(sg.t0, True)} - {dc.fmt_time(sg.t1, True)}), "
+                                   f"{'kept' if sg.action == 'keep' else 'cut'}. Ctrl+Z brings it back.")
+        self.after_edit()
+
+    def jump_mark(self, d: int):
+        """Move the playhead to the previous (-1) or next (+1) marker and select it."""
+        s = self.session
+        if s is None or len(s.segments) < 2:
+            return
+        ks = range(1, len(s.segments))
+        if d > 0:
+            k = next((k for k in ks if s.segments[k].t0 > self.play_t + 1e-3), None)
+        else:
+            k = next((k for k in reversed(ks) if s.segments[k].t0 < self.play_t - 1e-3), None)
+        if k is None:
+            self.status.configure(text="No more cuts in that direction.")
+            return
+        self.pause()
+        t = s.segments[k].t0
+        self.sel_mark = k
+        a, b = self._view()
+        if self.view is not None and not a <= t <= b:
+            self.set_view(t - (b - a) / 2, t + (b - a) / 2)
+        self.show_at(t)
+        self.draw_timeline()
+        self.status.configure(text=f"{self._mark_name(k)} {k} of {len(s.segments) - 1} at {dc.fmt_time(t, True)}. "
+                                   f"Arrow keys nudge it, Delete removes it, [ and ] jump to the others.")
+
+    def show_pair(self, k: int):
+        """Preview: the last frame before marker k beside the first frame after it."""
+        s = self.session
+        if s is None or not 0 < k < len(s.segments):
+            return
+        if self._drag_preview_job is not None:
+            self.root.after_cancel(self._drag_preview_job)
+        self._drag_preview_job = self.root.after(50, lambda: self._pair_now(k))
+
+    def _pair_now(self, k: int):
+        self._drag_preview_job = None
+        s = self.session
+        if s is None or not 0 < k < len(s.segments):
+            return
+        f = s.segments[k].f0
+        tb, ta = float(s.t[max(0, f - 1)]), float(s.t[f])
+        self.thumb_req += 1
+        req = self.thumb_req
+        cap = (f"{self._mark_name(k)} at {dc.fmt_time(ta, True)}  (rows {k} | {k + 1})\n"
+               f"left: last frame before   -   right: first frame after")
+        width = self._pop_size()[0] if self.pop is not None else PREVIEW_W
+
+        def work():
+            try:
+                img = pair_image([dc.grab_frame_png(s, tb + 0.001, width // 2),
+                                  dc.grab_frame_png(s, ta + 0.001, width // 2)])
+            except Exception:
+                img = None
+            self.q.put(("pair", req, img, cap))
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- hover preview ----------------------------------------------------
+    def _hide_tip(self):
+        self.tip_req += 1
+        if self._tip_job is not None:
+            self.root.after_cancel(self._tip_job)
+            self._tip_job = None
+        if self.tip is not None:
+            self.tip.withdraw()
+
+    def _want_tip(self, ev):
+        self._hide_tip()
+        s = self.session
+        if s is None or self.player is not None or self.busy:
+            return
+        k = self._mark_at(ev.x, ev.y)
+        if k is not None:
+            f = s.segments[k].f0
+            times = [float(s.t[max(0, f - 1)]), float(s.t[f])]
+            text = (f"{self._mark_name(k)} at {dc.fmt_time(times[1], True)}  -  drag to move it, "
+                    f"right-click for options")
+        elif Y_SIG <= ev.y <= Y_EXP + LANE_H:
+            t = self._xt(ev.x)
+            i = s.segment_at(t)
+            sg = s.segments[i]
+            times = [t]
+            text = (f"{dc.fmt_time(t, True)}  -  row {i + 1}: {sg.label.split('  ')[0]}, "
+                    f"{'KEEP' if sg.action == 'keep' else 'CUT'}")
+        else:
+            return
+        req = self.tip_req
+        xr = ev.x_root
+        self._tip_job = self.root.after(250, lambda: self._tip_fetch(req, times, text, xr))
+
+    def _tip_fetch(self, req, times, text, xr):
+        self._tip_job = None
+        s = self.session
+        if req != self.tip_req or s is None:
+            return
+        w = TIP_W if len(times) == 1 else TIP_W * 3 // 4
+
+        def work():
+            try:
+                img = pair_image([dc.grab_frame_png(s, t + 0.001, w) for t in times])
+            except Exception:
+                img = None
+            self.q.put(("tip", req, img, text, xr))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_tip(self, img, text, xr):
+        if self.tip is None:
+            self.tip = tk.Toplevel(self.root)
+            self.tip.overrideredirect(True)
+            try:
+                self.tip.attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            self.tip_lbl = tk.Label(self.tip, bg="#1f1f1f", fg="#ffffff", font=("Segoe UI", 8), compound="top",
+                                    padx=5, pady=4, justify="left")
+            self.tip_lbl.pack()
+        self._tip_img = ImageTk.PhotoImage(img) if img is not None else None
+        self.tip_lbl.configure(image=self._tip_img or "", text=text)
+        self.tip.update_idletasks()
+        w = self.tip.winfo_reqwidth()
+        x = int(min(max(self.cv.winfo_rootx(), xr - w / 2), self.cv.winfo_rootx() + self.cv.winfo_width() - w))
+        y = self.cv.winfo_rooty() + self.cv.winfo_height() + 4
+        self.tip.geometry(f"+{x}+{y}")
+        self.tip.deiconify()
+        self.tip.lift()
+
+    # ---- mouse --------------------------------------------------------------
     def on_hover(self, ev):
-        if self.drag is None:
-            self.cv.configure(cursor="sb_h_double_arrow" if self._edge_at(ev.x) else "")
+        if self.drag is not None or self.session is None:
+            return
+        k = self._mark_at(ev.x, ev.y)
+        if k != self.hover_mark:
+            self.hover_mark = k
+            self.draw_timeline()
+        if k is not None:
+            cur = "sb_h_double_arrow"
+        elif ev.y >= Y_OV - 2 and self.view is not None:
+            cur = "hand2"
+        else:
+            cur = ""
+        self.cv.configure(cursor=cur)
+        self._want_tip(ev)
+
+    def on_leave(self, ev=None):
+        self._hide_tip()
+        if self.hover_mark is not None and self.drag is None:
+            self.hover_mark = None
+            self.draw_timeline()
 
     def on_press(self, ev):
         s = self.session
         self.cv.focus_set()
+        self._hide_tip()
         if s is None or s.n == 0:
             return
-        edge = self._edge_at(ev.x)
-        if edge and not self._locked():
+        if ev.y >= Y_OV - 2:
+            self.drag = ("overview",)
+            self._pan_overview(ev.x)
+            return
+        k = self._mark_at(ev.x, ev.y)
+        if k is not None and not self._locked():
             self.pause()
-            self.push_undo()
-            self.drag = ("edge", edge)
-            self.active_edge = edge
+            self.drag = ("mark", k, dc.snapshot(s), s.segments[k].t0)
+            self.sel_mark = k
+            self.status.configure(text=f"{self._mark_name(k)} between rows {k} and {k + 1}: drag to move it "
+                                       f"(it snaps to the playhead, chapters and file starts; hold Alt to drag freely).")
             self.draw_timeline()
+            self.show_pair(k)
             return
         self.drag = ("scrub",)
-        self.active_edge = None
+        self.sel_mark = None
         self._scrub(ev.x)
+
+    def _pan_overview(self, x):
+        s = self.session
+        if s is None or self.view is None:
+            return
+        a, b = self.view
+        w = max(1, self.cv.winfo_width() - 2 * X0)
+        t = (x - X0) / w * s.duration
+        self.set_view(t - (b - a) / 2, t + (b - a) / 2)
 
     def _scrub(self, x):
         s = self.session
@@ -1461,48 +1743,113 @@ class App:
         s = self.session
         if s is None or self.drag is None:
             return
-        if self.drag[0] == "edge":
-            edge = self.drag[1]
-            got = dc.move_edge(s, self.sel_seg, edge, self._xt(ev.x))
+        if self.drag[0] == "mark":
+            k = self.drag[1]
+            alt = bool(ev.state & (0x20000 if os.name == "nt" else 0x8))
+            t = self._snap(k, self._xt(ev.x), alt)
+            before = s.segments[k].t0
+            got = dc.move_edge(s, k, "start", t)
             if got is not None:
                 self._chapters_cache = None
-                sg = s.segments[self.sel_seg]
-                self.status.configure(text=f"{edge.capitalize()} of row {self.sel_seg + 1} at "
-                                           f"{dc.fmt_time(got, True)}. Arrow keys nudge it one frame "
-                                           f"(Shift: 1 s); Esc to stop.")
-                self.fill_table()
+                snapped = f" - snapped to {self.snap_guide[1]}" if self.snap_guide else ""
+                self.status.configure(text=f"{self._mark_name(k)} at {dc.fmt_time(got, True)}{snapped}. "
+                                           f"Hold Alt to drag freely.")
+                if abs(got - before) > 1e-9:
+                    self.fill_table()
+                    self.show_pair(k)
                 self.draw_timeline()
-                self.play_t = sg.t0 if edge == "start" else float(s.t[max(sg.f0, sg.f1 - 1)])
-                self.show_edge(self.sel_seg, edge)
+        elif self.drag[0] == "overview":
+            self._pan_overview(ev.x)
         else:
             self._scrub(ev.x)
 
     def on_release(self, ev):
-        if self.drag is not None and self.drag[0] == "edge":
-            self.after_edit()
-        self.drag = None
+        d, self.drag = self.drag, None
+        if d is not None and d[0] == "mark":
+            s = self.session
+            k = d[1]
+            guide, self.snap_guide = self.snap_guide, None
+            if abs(s.segments[k].t0 - d[3]) > 1e-9:
+                self.history.append(d[2])
+                del self.history[:-80]
+                self.status.configure(text=f"{self._mark_name(k)} moved to {dc.fmt_time(s.segments[k].t0, True)}"
+                                           f"{' (snapped to ' + guide[1] + ')' if guide else ''}. Arrow keys nudge it "
+                                           f"one frame (Shift: 1 s), Delete removes it, Esc to stop.")
+                self.after_edit()
+                self.show_pair(k)
+            else:
+                self.draw_timeline()
 
     def on_timeline_double(self, ev):
         s = self.session
-        if s is None or ev.y > Y_SIG:
+        if s is None:
             return
-        for c in self._chapters():
-            if abs(self._tx(c["at"]) - ev.x) < 7:
-                self.open_chapters()
-                return
+        if ev.y < Y_GRIP:
+            for c in self._chapters():
+                if abs(self._tx(c["at"]) - ev.x) < 7:
+                    self.open_chapters()
+                    return
+        elif Y_SIG <= ev.y <= Y_EXP + LANE_H and self._mark_at(ev.x, ev.y) is None:
+            self.sel_seg = s.segment_at(self._xt(ev.x))
+            self.act("toggle")
 
     def on_timeline_menu(self, ev):
         s = self.session
         if s is None or s.n == 0:
             return
-        self.active_edge = None
+        self._hide_tip()
+        k = self._mark_at(ev.x, ev.y)
+        if k is not None:
+            self.sel_mark = k
+            self.draw_timeline()
+            self._fill_mark_menu(k)
+            self.mark_menu.tk_popup(ev.x_root, ev.y_root)
+            return
+        self.sel_mark = None
         self._scrub(ev.x)
         self.ctx_menu.tk_popup(ev.x_root, ev.y_root)
+
+    def _fill_mark_menu(self, k: int):
+        s = self.session
+        m = self.mark_menu
+        m.delete(0, "end")
+        st = "normal" if not (self.busy or self.enh_busy) else "disabled"
+        t = s.segments[k].t0
+        fps = 1
+        m.add_command(label="Remove split (join the two parts)" if s.segments[k].split
+                      else "Remove this cut (join the two parts)", accelerator="Del", state=st,
+                      command=lambda: self.join_mark(k))
+        m.add_command(label="Move it to the playhead", state=st, command=lambda: self.move_mark(k, self.play_t))
+        m.add_command(label="Move the playhead here", command=lambda: (self.show_at(t), self.draw_timeline()))
+        m.add_separator()
+        m.add_command(label="Nudge 1 frame earlier", accelerator="←", state=st,
+                      command=lambda: self.nudge_mark(k, frames=-fps))
+        m.add_command(label="Nudge 1 frame later", accelerator="→", state=st,
+                      command=lambda: self.nudge_mark(k, frames=fps))
+        m.add_separator()
+        m.add_command(label="Add chapter here", state=st, command=lambda: self._chapter_at(t))
+        m.add_command(label="Play around this cut", accelerator="P", command=lambda: self._around_mark(k))
+
+    def _chapter_at(self, t: float):
+        s = self.session
+        if s is None or self._locked():
+            return
+        self.push_undo()
+        ch = dc.add_chapter(s, t)
+        self.status.configure(text=f"Chapter added at {dc.fmt_time(ch.t, True)}. Rename it in Edit > Chapters...")
+        self.after_edit()
+
+    def _around_mark(self, k: int):
+        s = self.session
+        self.sel_seg = k
+        self.play_t = s.segments[k].t0
+        self.act("around")
 
     def on_wheel(self, ev, delta=None, pan=False):
         s = self.session
         if s is None or s.n == 0:
             return
+        self._hide_tip()
         d = delta if delta is not None else ev.delta
         if not d:
             return
@@ -1513,10 +1860,20 @@ class App:
         else:
             t = self._xt(ev.x)
             f = 0.8 if d > 0 else 1.25
-            span = min(s.duration, max(2.0, (b - a) * f))
-            na = t - (t - a) * span / (b - a)
-            self.set_view(na, na + span)
+            self.zoom(f, t)
         return "break"
+
+    def zoom(self, f: float, at: float | None = None):
+        s = self.session
+        if s is None or s.n == 0:
+            return
+        a, b = self._view()
+        t = self.play_t if at is None else at
+        if not a <= t <= b:
+            t = (a + b) / 2
+        span = min(s.duration, max(2.0, (b - a) * f))
+        na = t - (t - a) * span / (b - a)
+        self.set_view(na, na + span)
 
     def _chapters(self) -> list[dict]:
         if self._chapters_cache is None and self.session is not None:
@@ -1526,29 +1883,45 @@ class App:
     def _draw_playhead(self):
         cv = self.cv
         cv.delete("playhead")
-        if self.session is None:
+        s = self.session
+        if s is None:
+            self.timecode.configure(text="")
             return
+        self.timecode.configure(text=f"{dc.fmt_time(self.play_t, True)} / {dc.fmt_time(s.duration, True)}")
         x = self._tx(self.play_t)
         if X0 - 1 <= x <= cv.winfo_width() - X0 + 1:
-            cv.create_line(round(x) + 0.5, Y_SIG - 4, round(x) + 0.5, Y_EXP + LANE_H + 4, fill="#000000",
-                           width=1, tags="playhead")
-
-    def draw_timeline(self):
-        cv = self.cv
-        cv.delete("all")
-        W = max(50, cv.winfo_width())
-        x1 = W - X0
-        s = self.session
-        if s is None or s.n == 0:
-            cv.create_text(X0, 8, text="Signal", anchor="w", fill="#555", font=("Segoe UI", 8))
-            cv.create_text(X0, Y_EXP - 9, text="Exported video", anchor="w", fill="#555", font=("Segoe UI", 8))
-            cv.create_rectangle(X0, Y_SIG, x1, Y_SIG + LANE_H, outline="#cccccc")
-            cv.create_rectangle(X0, Y_EXP, x1, Y_EXP + LANE_H, outline="#cccccc")
-            cv.create_text((X0 + x1) / 2, Y_SIG + LANE_H / 2, text="Run Analyse to see the session timeline",
-                           fill="#999999")
-            return
+            xr = round(x) + 0.5
+            cv.create_line(xr, RULER_H - 7, xr, Y_EXP + LANE_H + 4, fill="#000000", width=1, tags="playhead")
+            cv.create_polygon(xr - 5, RULER_H - 8, xr + 5, RULER_H - 8, xr, RULER_H - 1, fill="#000000",
+                              outline="", tags="playhead")
         a, b = self._view()
-        npx = max(1, x1 - X0)
+        if self.view is not None:
+            w = max(1, cv.winfo_width() - 2 * X0)
+            xo = X0 + self.play_t / s.duration * w
+            cv.create_line(round(xo) + 0.5, Y_OV, round(xo) + 0.5, Y_OV + OV_H, fill="#000000", tags="playhead")
+
+    def _draw_ruler(self, a: float, b: float, x1: float):
+        cv = self.cv
+        span = max(1e-6, b - a)
+        want = span / max(2.0, (x1 - X0) / 90)
+        step = next((st for st in RULER_STEPS if st >= want), RULER_STEPS[-1])
+        minor = step / (5 if step not in (15, 30, 900, 1800) else 3)
+        t = np.floor(a / minor) * minor
+        while t <= b + 1e-9:
+            x = round(self._tx(t)) + 0.5
+            major = abs(t / step - round(t / step)) < 1e-6
+            if X0 - 1 <= x <= x1 + 1:
+                cv.create_line(x, RULER_H - (8 if major else 4), x, RULER_H, fill="#999999")
+                if major:
+                    txt = dc.fmt_time(t) if step >= 1 else dc.fmt_time(t, True)[:-2]
+                    anc = "w" if x < X0 + 20 else ("e" if x > x1 - 20 else "center")
+                    cv.create_text(x, 6, text=txt, anchor=anc, fill="#555555", font=("Segoe UI", 7))
+            t += minor
+        cv.create_line(X0, RULER_H + 0.5, x1, RULER_H + 0.5, fill="#cccccc")
+
+    def _lane_labels(self, a: float, b: float, npx: int):
+        """Signal label per pixel column for the time range a..b (the "worst" label wins)."""
+        s = self.session
         ts = np.linspace(a, b, npx, endpoint=False)
         gi = np.clip(np.searchsorted(s.t, ts, side="right") - 1, 0, s.n - 1)
         labs = s.labels[gi].astype(np.int8)
@@ -1557,7 +1930,29 @@ class App:
             # take the "worst" label in each pixel so short dropouts stay visible
             mx = np.maximum.reduceat(s.labels, edges[:-1])
             labs = np.where(edges[1:] > edges[:-1], mx, labs).astype(np.int8)
-        keep = s.keep_mask()[gi]
+        return gi, labs
+
+    def draw_timeline(self):
+        cv = self.cv
+        cv.delete("all")
+        W = max(50, cv.winfo_width())
+        x1 = W - X0
+        s = self.session
+        if s is None or s.n == 0:
+            cv.create_text(X0, Y_FLAG + 6, text="Signal", anchor="w", fill="#555", font=("Segoe UI", 8))
+            cv.create_text(X0, Y_EXP - 9, text="Exported video", anchor="w", fill="#555", font=("Segoe UI", 8))
+            cv.create_rectangle(X0, Y_SIG, x1, Y_SIG + LANE_H, outline="#cccccc")
+            cv.create_rectangle(X0, Y_EXP, x1, Y_EXP + LANE_H, outline="#cccccc")
+            cv.create_text((X0 + x1) / 2, Y_SIG + LANE_H / 2, text="Run Analyse to see the session timeline",
+                           fill="#999999")
+            self._draw_playhead()
+            return
+        a, b = self._view()
+        npx = max(1, x1 - X0)
+        gi, labs = self._lane_labels(a, b, npx)
+        keep_all = s.keep_mask()
+        keep = keep_all[gi]
+        self._draw_ruler(a, b, x1)
         cv.create_text(X0, Y_EXP - 9, text="Exported video", anchor="w", fill="#555", font=("Segoe UI", 8))
         self._draw_runs(labs, X0, Y_SIG, LANE_H, {0: COL_GOOD, 1: COL_WEAK, 2: COL_SNOW})
         for sg in s.segments:                  # post-flight STATS screens in their own colour
@@ -1565,56 +1960,96 @@ class App:
                 cv.create_rectangle(max(X0, self._tx(sg.t0)), Y_SIG, max(self._tx(sg.t0) + 1,
                                     min(x1, self._tx(sg.t1))), Y_SIG + LANE_H, fill=COL_STATS, outline="")
         self._draw_runs(keep.astype(np.int8), X0, Y_EXP, LANE_H, {1: COL_KEEP, 0: COL_CUT})
-        # file boundaries
+        # part numbers (the table's # column)
+        for i, sg in enumerate(s.segments):
+            if sg.t1 <= a or sg.t0 >= b:
+                continue
+            xa, xb = max(X0, self._tx(sg.t0)), min(x1, self._tx(sg.t1))
+            if xb - xa > 24:
+                cv.create_text((xa + xb) / 2, Y_EXP + LANE_H / 2, text=str(i + 1), font=("Segoe UI", 7),
+                               fill="#ffffff" if sg.action == "keep" else "#777777")
+        # file boundaries and names
         for c in s.clips[1:]:
             if a < c.offset < b:
                 x = self._tx(c.offset)
                 cv.create_line(x, Y_SIG - 3, x, Y_EXP + LANE_H + 3, fill="#444444", dash=(2, 2))
-        if self.view is None:
-            for c in s.clips:
-                x = self._tx(c.offset)
-                if c.length / s.duration * npx > 70:
-                    cv.create_text(x + 3, Y_EXP + LANE_H + 10, text=os.path.splitext(os.path.basename(c.path))[0],
-                                   anchor="w", fill="#666666", font=("Segoe UI", 7))
-            cv.create_text(x1, Y_EXP + LANE_H + 10, text=dc.fmt_time(s.duration), anchor="e", fill="#666666",
-                           font=("Segoe UI", 7))
-        else:
-            cv.create_text(X0, Y_EXP + LANE_H + 10, text=dc.fmt_time(a), anchor="w", fill="#666666",
-                           font=("Segoe UI", 7))
-            cv.create_text(x1, Y_EXP + LANE_H + 10, text=dc.fmt_time(b), anchor="e", fill="#666666",
-                           font=("Segoe UI", 7))
-            cv.create_text((X0 + x1) / 2, Y_EXP + LANE_H + 10, fill="#888888", font=("Segoe UI", 7),
-                           text="zoomed in - scroll out, or right-click > Show the whole recording")
+        for c in s.clips:
+            xa, xb = max(X0, self._tx(c.offset)), min(x1, self._tx(c.offset + c.length))
+            if xb - xa > 70:
+                cv.create_text(xa + 3, Y_EXP + LANE_H + 9, text=os.path.splitext(os.path.basename(c.path))[0],
+                               anchor="w", fill="#666666", font=("Segoe UI", 7))
         # warnings
         for sg in s.segments:
             if sg.warn and a <= sg.t0 <= b:
                 cv.create_text(self._tx(sg.t0), Y_SIG + LANE_H / 2, text="⚠", fill="#000000",
                                font=("Segoe UI", 11, "bold"))
         # chapter flags above the Signal lane
-        cv.create_text(X0, 8, text="Signal", anchor="w", fill="#555", font=("Segoe UI", 8), tags="siglabel")
+        cv.create_text(X0, Y_FLAG + 6, text="Signal", anchor="w", fill="#555", font=("Segoe UI", 8), tags="siglabel")
         bb = cv.bbox("siglabel")
         for c in self._chapters():
             x = self._tx(c["at"])
             if not X0 - 2 <= x <= x1 + 2:
                 continue
             col = COL_FLAG_MINE if c["mine"] else COL_FLAG
-            cv.create_line(round(x) + 0.5, 2, round(x) + 0.5, 15, fill=col, width=2)
-            cv.create_polygon(x + 1.5, 2, x + 8, 5, x + 1.5, 8, fill=col, outline="")
+            cv.create_line(round(x) + 0.5, Y_FLAG, round(x) + 0.5, Y_FLAG + 13, fill=col, width=2)
+            cv.create_polygon(x + 1.5, Y_FLAG, x + 8, Y_FLAG + 3, x + 1.5, Y_FLAG + 6, fill=col, outline="")
             if self.view is not None or c["mine"]:
                 name = c["name"] if len(c["name"]) <= 16 else c["name"][:15] + "…"
-                cv.create_text(x + 10, 7, text=name, anchor="w", fill=col, font=("Segoe UI", 7))
+                cv.create_text(x + 10, Y_FLAG + 5, text=name, anchor="w", fill=col, font=("Segoe UI", 7))
         if bb:
             cv.create_rectangle(bb[0] - 2, bb[1], bb[2] + 2, bb[3], fill=COL_BG, outline="")
             cv.tag_raise("siglabel")
-        # selection box with edges that can be dragged
+        # selected part
         if self.sel_seg is not None and self.sel_seg < len(s.segments):
             sg = s.segments[self.sel_seg]
             xa = max(X0 - 3, self._tx(sg.t0))
             xb = max(xa + 2, min(x1 + 3, self._tx(sg.t1)))
             cv.create_rectangle(xa, Y_SIG - 2, xb, Y_EXP + LANE_H + 2, outline="#000000", width=2)
-            if self.active_edge:
-                xe = xa if self.active_edge == "start" else xb
-                cv.create_line(xe, Y_SIG - 3, xe, Y_EXP + LANE_H + 3, fill=COL_EDGE, width=4)
+        # markers: one on every boundary between parts (orange = your split, grey = cut found by Analyse)
+        if self.sel_mark is not None and self.sel_mark >= len(s.segments):
+            self.sel_mark = None
+        dragging = self.drag[1] if self.drag is not None and self.drag[0] == "mark" else None
+        for k in range(1, len(s.segments)):
+            sg = s.segments[k]
+            if not a <= sg.t0 <= b:
+                continue
+            x = round(self._tx(sg.t0)) + 0.5
+            hot = k in (self.sel_mark, dragging)
+            col = COL_EDGE if hot else (COL_EDGE_HOVER if k == self.hover_mark else
+                                        (COL_SPLIT if sg.split else COL_MARK))
+            wid = 3 if hot or k == self.hover_mark else (2 if sg.split else 1)
+            if s.segments[k - 1].action == "keep" and sg.action == "keep":
+                cv.create_rectangle(x - 2, Y_EXP, x + 2, Y_EXP + LANE_H, fill="#ffffff", outline="")
+            cv.create_line(x, Y_GRIP + 8, x, Y_EXP + LANE_H + 3, fill=col, width=wid)
+            gw = 6 if hot else 5
+            cv.create_polygon(x - gw, Y_GRIP, x + gw, Y_GRIP, x + gw, Y_GRIP + 6, x, Y_GRIP + 10, x - gw,
+                              Y_GRIP + 6, fill=col, outline="")
+            if sg.split:
+                cv.create_line(x - 2.5, Y_GRIP + 3, x + 3, Y_GRIP + 3, fill="#ffffff", width=1)
+        # snap guide while dragging
+        if self.snap_guide is not None and a <= self.snap_guide[0] <= b:
+            x = round(self._tx(self.snap_guide[0])) + 0.5
+            cv.create_line(x, Y_FLAG, x, Y_EXP + LANE_H + 6, fill=COL_EDGE, dash=(4, 3))
+            lbl = cv.create_text(x, Y_EXP + LANE_H + 9, text=f" snapped to {self.snap_guide[1]} ",
+                                 fill="#ffffff", font=("Segoe UI", 7, "bold"))
+            bx = cv.bbox(lbl)
+            if bx:
+                dx = max(X0 - bx[0], 0) + min(x1 - bx[2], 0)
+                cv.move(lbl, dx, 0)
+                bx = cv.bbox(lbl)
+                cv.tag_lower(cv.create_rectangle(bx[0], bx[1], bx[2], bx[3], fill=COL_EDGE, outline=""), lbl)
+        # overview of the whole recording (drag the box to move along when zoomed in)
+        _, labs_all = self._lane_labels(0.0, s.duration, npx)
+        self._draw_runs(labs_all, X0, Y_OV, OV_H - 4, {0: COL_GOOD_PALE, 1: COL_WEAK_PALE, 2: COL_SNOW_PALE})
+        gi_all = np.clip(np.searchsorted(s.t, np.linspace(0, s.duration, npx, endpoint=False), side="right") - 1,
+                         0, s.n - 1)
+        self._draw_runs(keep_all[gi_all].astype(np.int8), X0, Y_OV + OV_H - 3, 3, {1: COL_KEEP, 0: "#e6e6e6"})
+        if self.view is not None:
+            w = max(1, x1 - X0)
+            va, vb = X0 + a / s.duration * w, X0 + b / s.duration * w
+            cv.create_rectangle(va, Y_OV - 1, max(va + 4, vb), Y_OV + OV_H + 1, outline="#000000", width=2)
+        else:
+            cv.create_rectangle(X0, Y_OV - 1, x1, Y_OV + OV_H + 1, outline="#bbbbbb")
         self._draw_playhead()
 
     def _draw_runs(self, vals, x0, y, h, colors):
@@ -1625,6 +2060,28 @@ class App:
                 self.cv.create_rectangle(x0 + start, y, x0 + i, y + h, fill=colors[int(vals[start])], outline="")
                 start = i
 
+
+def pair_image(pngs: list[bytes]) -> Image.Image | None:
+    """Frames side by side with a small gap (the hover preview and the before | after view at a marker)."""
+    imgs = []
+    for p in pngs:
+        if p:
+            try:
+                imgs.append(Image.open(io.BytesIO(p)).convert("RGB"))
+            except Exception:
+                pass
+    if not imgs:
+        return None
+    if len(imgs) == 1:
+        return imgs[0]
+    gap = 4
+    h = max(i.height for i in imgs)
+    out = Image.new("RGB", (sum(i.width for i in imgs) + gap * (len(imgs) - 1), h), (40, 40, 40))
+    x = 0
+    for i in imgs:
+        out.paste(i, (x, (h - i.height) // 2))
+        x += i.width + gap
+    return out
 
 def selftest(report_path: str, clips: list[str]) -> int:
     """Used by the automated build: checks that the packaged .exe starts its window,
@@ -1665,6 +2122,21 @@ def selftest(report_path: str, clips: list[str]) -> int:
             app.pause()
             lines.append(f"edit/chapters/player: {n_ch} chapters, playhead moved to {played:.2f}s")
             gui_ok = n_ch >= 2 and played > s.segments[first].t0 + 0.5 and app.history
+            # split markers: split, drag-style move, remove (joins the parts again)
+            n_parts = len(s.segments)
+            sgf = s.segments[first]
+            app.play_t = sgf.t0 + sgf.duration / 2
+            app.act("split")
+            k = first + 1
+            moved = app.move_mark(k, s.segments[k].t0 + 0.5)
+            mark_ok = s.segments[k].split and moved is not None and app.sel_mark == k
+            app.jump_mark(-1)
+            app.join_mark(k)
+            mark_ok = mark_ok and len(s.segments) == n_parts and not any(g.split for g in s.segments)
+            app.draw_timeline()
+            root.update()
+            lines.append(f"markers: split, move and join {'ok' if mark_ok else 'FAILED'}")
+            gui_ok = gui_ok and mark_ok
             out = os.path.join(os.path.dirname(os.path.abspath(report_path)), "selftest_export.mkv")
             info = dc.export_video(s, out)
             lines.append(f"export: {info['duration']:.2f}s in {info['pieces']} pieces -> {out}")

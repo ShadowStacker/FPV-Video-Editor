@@ -289,6 +289,18 @@ def main() -> int:
         mid = (s.segments[1].t0 + s.segments[1].t1) / 2
         check(dc.split_segment(s, 1, mid) and len(s.segments) == n0 + 1
               and "(continued)" in s.segments[2].label, "split a flight in two")
+        check(s.segments[2].split and not s.segments[1].split, "a hand split is marked as yours")
+        js = dc.snapshot(s)
+        f_end = s.segments[2].f1
+        check(dc.join_segments(s, 2) and len(s.segments) == n0 and s.segments[1].f1 == f_end
+              and "(continued)" not in s.segments[1].label, "remove the split: the two halves join again")
+        k_det = next(k for k in range(1, len(s.segments)) if s.segments[k].kind == "nosignal"
+                     and s.segments[k - 1].kind == "signal")
+        f_end = s.segments[k_det].f1
+        check(dc.join_segments(s, k_det) and s.segments[k_det - 1].f1 == f_end
+              and s.segments[k_det - 1].kind == "signal", "remove a detected cut: it joins the flight before it")
+        check(not dc.join_segments(s, 0), "the recording's own start can't be removed")
+        dc.restore(s, js)
         dc.toggle_segment(s, 2)
         keep2 = s.keep_mask()
         check(not keep2[s.segments[2].f0:s.segments[2].f1].any() and keep2[s.segments[1].f0:s.segments[1].f1].all(),
