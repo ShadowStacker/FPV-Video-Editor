@@ -26,12 +26,12 @@ card) or keeps the original size, can smooth it to 60 fps, and saves an MP4.
 GETTING IT (Windows 10/11)
 --------------------------
 Download from  https://github.com/ShadowStacker/FPV-Video-Editor/releases/latest
-(the file names carry the version, for example 1.5.1)
-  FPV-DVR-Stitcher-1.5.1.exe          One file with everything built in - just
+(the file names carry the version, for example 1.6.0)
+  FPV-DVR-Stitcher-1.6.0.exe          One file with everything built in - just
                                       run it. Takes a few seconds to open.
                                       Downloads the AI add-on (~70 MB) the
                                       first time you use AI.
-  FPV-DVR-Stitcher-1.5.1-windows.zip  Same program, starts faster, AI add-on
+  FPV-DVR-Stitcher-1.6.0-windows.zip  Same program, starts faster, AI add-on
                                       included.
                                 Unzip and run "FPV DVR Stitcher.exe", keeping
                                 the other files and the "ai" folder next to it.
@@ -94,6 +94,7 @@ Edit menu        Also on right-click (timeline or list). Uses the playhead (the
                    Play around this cut (P) plays 3 s either side of the cut,
                                             as it will look in the export
                    Add chapter here (C), Chapters...
+                   Export GIF of this part (G)
                    Zoom to this part, Show the whole recording
                    Undo (Ctrl+Z), Reset to detected cuts
 Chapters         Every flight gets a chapter automatically (green flags above
@@ -139,6 +140,26 @@ Signal-loss report       Saves a folder next to the video with report.html:
                          files and in the exported video, the last clear frame,
                          and for suspicious losses the frames from 8 s before
                          plus a lossless clip of the last 20 seconds.
+
+
+EXPORT GIF / CLIP
+-----------------
+File > Export GIF / clip... (or G, or right-click > Export GIF of this part...)
+makes a short clip straight from the recording: no enhancing or upscaling, and
+cut parts are skipped.
+  Format           GIF (plays everywhere, 256 colours, big files), animated
+                   WebP (full colour, much smaller - recommended) or MP4
+                   (smallest; most sites and chat apps play it like a GIF).
+  Range            Starts as the selected part; type times or use the
+                   Selected part / 5 s from the playhead / 10 s buttons.
+  Size, frame rate Original or smaller (GIF starts at 640 wide, 15 fps).
+  Loop forever     GIF and WebP.
+  Light grain      Smaller files, most noticeable on steady shots (around
+  reduction        10-15% on typical flying). Off by default.
+The window shows the expected file size (it makes a short piece for real to
+measure it) and warns above 10 MB, a common upload limit. GIFs of analog
+footage are big because grain and camera motion change nearly every pixel:
+expect about 3 MB per second at 640 wide and 15 fps.
 
 
 ENHANCE VIDEO

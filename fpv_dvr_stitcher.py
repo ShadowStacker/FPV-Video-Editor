@@ -22,6 +22,7 @@ import numpy as np
 from PIL import Image, ImageTk
 
 import chapters_ui
+import clip_ui
 import dvr_core as dc
 import enhance as en
 import enhance_ui
@@ -45,7 +46,7 @@ Y_SIG, Y_EXP, LANE_H = 16, 60, 22
 EDGE_GRAB = 6              # px either side of a cut that grabs it
 SPEED_LABELS = {"½×": 0.5, "1×": 1.0, "2×": 2.0, "4×": 4.0, "8×": 8.0}
 MODES = ("As exported", "Original")
-EDIT_KEYS = {"i": "start", "o": "end", "s": "split", "x": "toggle", "p": "around", "c": "chapter"}
+EDIT_KEYS = {"i": "start", "o": "end", "s": "split", "x": "toggle", "p": "around", "c": "chapter", "g": "gif"}
 
 
 def parse_time(text: str) -> float | None:
@@ -94,6 +95,7 @@ class App:
         self.stop_out: float | None = None           # "play around this cut" stops here (export time)
         self.pop = None                              # larger preview window
         self.chapters_win = None
+        self.clip_dialog = None
         self._last_img: Image.Image | None = None
         self._img_main = None
         self._img_pop = None
@@ -140,6 +142,8 @@ class App:
         fm.add_command(label="Add files...", command=self.add_files)
         fm.add_command(label="Add folder...", command=self.add_folder)
         fm.add_separator()
+        fm.add_command(label="Export GIF / clip...", command=self.open_clip)
+        fm.add_separator()
         fm.add_command(label="Exit", command=self.quit)
         mb.add_cascade(label="File", menu=fm)
         self.menu_edit = tk.Menu(mb, tearoff=0, postcommand=lambda: self._menu_items(self.menu_edit))
@@ -172,6 +176,8 @@ class App:
         m.add_separator()
         m.add_command(label="Add chapter here", accelerator="C", command=lambda: self.act("chapter"))
         m.add_command(label="Chapters...", command=lambda: self.act("chapters"))
+        m.add_separator()
+        m.add_command(label="Export GIF of this part...", accelerator="G", command=self.open_clip)
         m.add_separator()
         m.add_command(label="Zoom to this part", command=lambda: self.act("zoomsel"))
         m.add_command(label="Show the whole recording", command=lambda: self.act("zoomall"))
@@ -750,6 +756,7 @@ class App:
             "X\tcut / keep the selected part\n"
             "P\tplay 3 seconds either side of the nearest cut\n"
             "C\tadd a chapter at the playhead\n"
+            "G\texport a GIF (or WebP / MP4 clip) of the selected part\n"
             "Ctrl+Z\tundo\n\n"
             "Timeline: drag the black box's edges to move a cut, scroll to zoom, Shift+scroll to move "
             "sideways, right-click for the Edit menu."))
@@ -922,7 +929,7 @@ class App:
         s = self.session
         if s is None or self.busy:
             return
-        if a in ("chapters", "zoomsel", "zoomall", "around"):
+        if a in ("chapters", "zoomsel", "zoomall", "around", "gif"):
             pass
         elif self._locked():
             return
@@ -974,6 +981,8 @@ class App:
             self.after_edit()
         elif a == "chapters":
             self.open_chapters()
+        elif a == "gif":
+            self.open_clip()
         elif a == "zoomsel":
             pad = max(1.0, sg.duration * 0.08)
             self.set_view(sg.t0 - pad, sg.t1 + pad)
@@ -996,6 +1005,17 @@ class App:
             self.active_edge = None
             self.status.configure(text="Back to the detected cuts (Undo brings your edits back).")
             self.after_edit()
+
+    def open_clip(self):
+        """GIF / animated WebP / MP4 of the selected part (or any range), straight from the recording."""
+        if self.session is None or self.busy:
+            messagebox.showinfo(dc.APP_NAME, "Analyse your clips first.")
+            return
+        self.pause()
+        if self.clip_dialog is not None and self.clip_dialog.winfo_exists():
+            self.clip_dialog.lift()
+            return
+        self.clip_dialog = clip_ui.ClipDialog(self)
 
     def open_chapters(self):
         if self.session is None:
@@ -1658,6 +1678,12 @@ def selftest(report_path: str, clips: list[str]) -> int:
             t0 = next(g.t0 for g in s.segments if g.kind == "signal")
             r = en.enhance(s, ye, es, t_range=(t0, t0 + 4.0))
             lines.append(f"enhance: {r['size'][0]}x{r['size'][1]} via {r['encoder']} -> {ye}")
+            import clip
+            for fmt in ("gif", "webp"):
+                gp = os.path.join(os.path.dirname(os.path.abspath(report_path)), f"selftest_clip.{fmt}")
+                gr = clip.export(s, gp, t0, t0 + 2.0, clip.ClipSettings(fmt, 320, 10.0, True, True))
+                lines.append(f"{fmt}: {gr['dims'][0]}x{gr['dims'][1]}, {clip.fmt_bytes(gr['size'])} -> {gp}")
+                gui_ok = gui_ok and gr["size"] > 0
             lines.append(f"AI add-on: {'found' if en.ai_installed() else 'not installed'}")
             import models as mdl
             lines.append(f"ONNX Runtime providers: {', '.join(mdl.providers()) or 'none'}")

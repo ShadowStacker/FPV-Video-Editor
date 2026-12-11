@@ -13,6 +13,7 @@ into one clean video:
   Audio is removed.
 - **Lets you fine-tune everything**: drag or type the cuts, split parts, play the result as it
   will be exported, undo.
+- **GIFs and short clips**: GIF, animated WebP or MP4 of any part, straight from the recording.
 - **Chapters**: one per flight plus your own, written into MKV / MP4 exports and saved as a list
   ready to paste into a video description.
 - **Enhance video**: an optional second export that repairs breakup, cleans up the analog
@@ -29,6 +30,7 @@ into one clean video:
 - [Editing, playing and chapters](#editing-playing-and-chapters)
 - [Settings](#settings)
 - [Export video (lossless)](#export-video-lossless)
+- [Export GIF / clip](#export-gif--clip)
 - [Enhance video](#enhance-video)
 - [The AI models](#the-ai-models)
 - [How static is told apart from weak signal](#how-static-is-told-apart-from-weak-signal)
@@ -38,7 +40,7 @@ into one clean video:
 
 ## Download
 
-Go to **[Releases](../../releases/latest)**. The file names carry the version (for example `1.5.1`):
+Go to **[Releases](../../releases/latest)**. The file names carry the version (for example `1.6.0`):
 
 | File | What it is |
 |---|---|
@@ -103,6 +105,7 @@ DirectX 12 for the models); an NVIDIA RTX card is ideal.
 | Cut this part / Keep this part | X | |
 | Play around this cut | P | Plays 3 s either side of the nearest cut, as it will look in the export |
 | Add chapter here | C | |
+| Export GIF of this part... | G | The Export GIF / clip window, set to the selected part |
 | Chapters... | | The Chapters window |
 | Zoom to this part / Show the whole recording | | |
 | Undo | Ctrl+Z | Every edit can be undone |
@@ -139,6 +142,30 @@ Changing a setting re-runs the detection; your own cut changes are reset and **U
 **2. Export video...** copies the kept frames into one AVI or MKV with FFmpeg stream copy: no
 re-encoding, byte-identical frames, done in seconds. Use this export when looking for a crashed
 quad: it shows exactly what the receiver recorded.
+
+## Export GIF / clip
+
+**File > Export GIF / clip...** (or **G**, or right-click > **Export GIF of this part...**) makes a short
+animated clip straight from the recording: no enhancing or upscaling, and cut parts are skipped like in
+the lossless export.
+
+- **Format:** **GIF** (plays everywhere, 256 colours, big files), **animated WebP** (full colour, much
+  smaller; recommended where it's accepted) or **MP4** (smallest; Discord, Reddit and most chat apps play
+  it like a GIF).
+- **Range:** starts as the selected part (or 5 s from the playhead if the part is long). Type times, or use
+  **Selected part**, **5 s from the playhead** or **10 s**.
+- **Size** (original, 960, 640, 480 or 320 wide), **frame rate** (original, 20, 15 or 10 fps) and **loop
+  forever** (GIF / WebP). Each format starts at sensible settings (GIF 640 wide at 15 fps).
+- **Light grain reduction** (off by default): smaller files, most noticeable on steady shots. Fast camera
+  motion changes every pixel anyway, so expect around 10-15% on typical flying.
+- **Estimated file size**, measured by making a short piece of the clip for real, with a warning when it's
+  over 10 MB (a common upload limit, e.g. Discord without Nitro).
+- GIFs use a palette made for each clip (FFmpeg's two-pass palettegen / paletteuse), so colours don't band.
+
+Why GIFs of analog footage are big: GIF compression relies on parts of the picture staying the same
+between frames, and analog grain and camera motion change nearly every pixel. As a guide, a moving 720p
+shot is around 20 MB per second as a GIF at full size, 3 MB per second at 640 wide and 15 fps, and well
+under 1 MB per second as WebP.
 
 ## Enhance video
 
@@ -314,7 +341,7 @@ Long HD-mode files are analysed in parallel chunks, which gives exactly the same
 
 Every push to `main` builds and tests everything on GitHub Actions (download the builds from the run's
 **Artifacts**). To publish a version, create a release whose tag matches `APP_VERSION` in
-`dvr_core.py` (for example `v1.5.1`); the build attaches the downloads and the models to it.
+`dvr_core.py` (for example `v1.6.0`); the build attaches the downloads and the models to it.
 
 | File | Contents |
 |---|---|
@@ -322,6 +349,7 @@ Every push to `main` builds and tests everything on GitHub Actions (download the
 | `fpv_dvr_stitcher.py` | The desktop app: timeline editing, menus, shortcuts, self-test |
 | `player.py` | The preview player |
 | `chapters_ui.py` | The Chapters window |
+| `clip.py`, `clip_ui.py` | GIF / animated WebP / MP4 clip export and its window |
 | `enhance.py` | Enhance video pipeline: repair stage, clean-up models, AI upscaling, 60 fps, GPU encoding, parallel stages, speed estimates, comparison tiles |
 | `enhance_ui.py` | The Enhance video window and the Compare window |
 | `repair.py` | Broken-frame replacement and line repair |

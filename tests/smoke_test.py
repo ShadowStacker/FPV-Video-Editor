@@ -320,6 +320,28 @@ def main() -> int:
         t_o = s.session_to_out(s.segments[6].t0 + 1.0)
         check(abs(s.out_to_session(t_o) - (s.segments[6].t0 + 1.0)) < 0.04, "session <-> export time mapping")
 
+        print("GIF / WebP / MP4 clips...")
+        import clip
+        f1, f2 = s.segments[1], s.segments[3]           # flight 1 and its continuation, a cut between
+        t0, t1 = f1.t1 - 1.5, f2.t0 + 1.5               # the 1.5 s dropout in the middle is cut
+        want = clip.clip_length(s, t0, t1)
+        check(abs(want - 3.0) < 0.15, f"clip range skips the cut part ({want:.2f}s of {t1 - t0:.2f}s)")
+        for fmt, width, fps in (("gif", 320, 10.0), ("webp", 320, 15.0), ("mp4", 0, 0.0)):
+            cs = clip.ClipSettings(fmt, width, fps, True, fmt == "webp")
+            est = clip.estimate(s, t0, t1, cs)
+            r = clip.export(s, os.path.join(d, "clip." + fmt), t0, t1, cs)
+            out = subprocess.run([dc.tool("ffprobe"), "-v", "error", "-count_frames", "-select_streams", "v:0",
+                                  "-show_entries", "stream=width,height,nb_read_frames", "-of", "csv=p=0", r["path"]],
+                                 capture_output=True, text=True).stdout.strip().split(",")
+            w, h, n = (int(x) for x in out[:3])
+            exp_n = round(want * (fps or 27.25))
+            check((w, h) == ((320, 240) if width else (640, 480)) and abs(n - exp_n) <= 2
+                  and est and 0.5 < est / r["size"] < 2.0,
+                  f"{fmt}: {w}x{h}, {n} frames (expected about {exp_n}), {clip.fmt_bytes(r['size'])} "
+                  f"(estimated {clip.fmt_bytes(est or 0)})")
+        with open(os.path.join(d, "clip.gif"), "rb") as fh:
+            check(b"NETSCAPE2.0" in fh.read(), "the GIF loops forever")
+
         print("Writing report...")
         rep = dc.write_report(s, os.path.join(d, "stitched.avi"))
         check(os.path.isfile(rep) and os.path.getsize(rep) > 500, "signal-loss report written")
