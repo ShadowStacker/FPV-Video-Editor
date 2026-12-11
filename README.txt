@@ -26,12 +26,12 @@ card) or keeps the original size, can smooth it to 60 fps, and saves an MP4.
 GETTING IT (Windows 10/11)
 --------------------------
 Download from  https://github.com/ShadowStacker/FPV-Video-Editor/releases/latest
-(the file names carry the version, for example 1.6.0)
-  FPV-DVR-Stitcher-1.6.0.exe          One file with everything built in - just
+(the file names carry the version, for example 1.6.1)
+  FPV-DVR-Stitcher-1.6.1.exe          One file with everything built in - just
                                       run it. Takes a few seconds to open.
                                       Downloads the AI add-on (~70 MB) the
                                       first time you use AI.
-  FPV-DVR-Stitcher-1.6.0-windows.zip  Same program, starts faster, AI add-on
+  FPV-DVR-Stitcher-1.6.1-windows.zip  Same program, starts faster, AI add-on
                                       included.
                                 Unzip and run "FPV DVR Stitcher.exe", keeping
                                 the other files and the "ai" folder next to it.
@@ -154,6 +154,9 @@ cut parts are skipped.
                    Selected part / 5 s from the playhead / 10 s buttons.
   Size, frame rate Original or smaller (GIF starts at 640 wide, 15 fps).
   Loop forever     GIF and WebP.
+  GIF compression  Smaller - looks the same (default, 20-30% smaller),
+                   Smallest (about 40% smaller, faint streaks in the grain)
+                   or Standard. Uses gifsicle, included with the program.
   Light grain      Smaller files, most noticeable on steady shots (around
   reduction        10-15% on typical flying). Off by default.
 The window shows the expected file size (it makes a short piece for real to

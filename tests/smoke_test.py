@@ -341,6 +341,17 @@ def main() -> int:
                   f"(estimated {clip.fmt_bytes(est or 0)})")
         with open(os.path.join(d, "clip.gif"), "rb") as fh:
             check(b"NETSCAPE2.0" in fh.read(), "the GIF loops forever")
+        if clip.gifsicle():
+            sizes = {}
+            for lv in (0, 30, 80):
+                r = clip.export(s, os.path.join(d, f"sq{lv}.gif"), t0, t1, clip.ClipSettings("gif", 320, 10.0, True,
+                                                                                         False, lv))
+                sizes[lv] = r["size"]
+            check(r["squeezed"] and sizes[30] < sizes[0] and sizes[80] <= sizes[30],
+                  f"gifsicle shrinks the GIF: {clip.fmt_bytes(sizes[0])} -> {clip.fmt_bytes(sizes[30])} (looks the same) "
+                  f"-> {clip.fmt_bytes(sizes[80])} (smallest)")
+        else:
+            print("  skip  gifsicle not found (the GIF stays as FFmpeg makes it)")
 
         print("Writing report...")
         rep = dc.write_report(s, os.path.join(d, "stitched.avi"))

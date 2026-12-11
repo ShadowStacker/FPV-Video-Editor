@@ -163,6 +163,23 @@ jobs:
           if ($lic) { Copy-Item $lic.FullName 'ffmpeg\FFMPEG-LICENSE.txt' }
           .\ffmpeg\ffmpeg.exe -hide_banner -version | Select-Object -First 1
 
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gifsicle
+
+      - name: Gifsicle (shrinks exported GIFs)
+        shell: msys2 {0}
+        run: |
+          exe=$(command -v gifsicle)
+          cp "$exe" ffmpeg/
+          for dll in $(ldd "$exe" | awk '/mingw64/ {print $3}'); do cp "$dll" ffmpeg/; done
+          lic=$(ls /mingw64/share/licenses/gifsicle/* 2>/dev/null | head -1)
+          if [ -n "$lic" ]; then cp "$lic" ffmpeg/GIFSICLE-LICENSE.txt; fi
+          ./ffmpeg/gifsicle.exe --version | head -1
+          ls -la ffmpeg
+
       - name: Cache AI tool downloads
         uses: actions/cache@v4
         with:
@@ -231,13 +248,17 @@ jobs:
           --collect-binaries onnxruntime --hidden-import PIL._tkinter_finder
           fpv_dvr_stitcher.py
 
-      - name: Build .exe (single-file version, FFmpeg built in)
-        run: >-
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name "FPV-DVR-Stitcher-${{ env.VER }}"
-          --workpath build_standalone
-          --collect-binaries onnxruntime --hidden-import PIL._tkinter_finder
-          --add-binary "ffmpeg\ffmpeg.exe;ffmpeg" --add-binary "ffmpeg\ffprobe.exe;ffmpeg"
-          fpv_dvr_stitcher.py
+      - name: Build .exe (single-file version, FFmpeg and gifsicle built in)
+        run: |
+          $extra = @()
+          foreach ($f in @(Get-ChildItem ffmpeg -Filter *.dll) + @(Get-Item 'ffmpeg\gifsicle.exe')) {
+            $extra += '--add-binary'; $extra += "$($f.FullName);ffmpeg"
+          }
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name "FPV-DVR-Stitcher-$env:VER" `
+            --workpath build_standalone `
+            --collect-binaries onnxruntime --hidden-import PIL._tkinter_finder `
+            --add-binary "ffmpeg\ffmpeg.exe;ffmpeg" --add-binary "ffmpeg\ffprobe.exe;ffmpeg" @extra `
+            fpv_dvr_stitcher.py
 
       - name: Assemble downloads
         run: |
@@ -245,6 +266,9 @@ jobs:
           New-Item -ItemType Directory -Force $pkg | Out-Null
           Copy-Item 'dist\FPV DVR Stitcher.exe', 'ffmpeg\ffmpeg.exe', 'ffmpeg\ffprobe.exe', 'README.txt' $pkg
           if (Test-Path 'ffmpeg\FFMPEG-LICENSE.txt') { Copy-Item 'ffmpeg\FFMPEG-LICENSE.txt' $pkg }
+          Copy-Item 'ffmpeg\gifsicle.exe' $pkg
+          Get-ChildItem ffmpeg -Filter *.dll | Copy-Item -Destination $pkg
+          if (Test-Path 'ffmpeg\GIFSICLE-LICENSE.txt') { Copy-Item 'ffmpeg\GIFSICLE-LICENSE.txt' $pkg }
           Copy-Item 'ai' $pkg -Recurse
           Compress-Archive -Path $pkg -DestinationPath "FPV-DVR-Stitcher-$env:VER-windows.zip" -Force
           # the single-file .exe is tested from an empty folder so it must use its built-in FFmpeg
@@ -275,6 +299,11 @@ jobs:
           Test-Exe "standalone\FPV-DVR-Stitcher-$env:VER.exe" 'single'
           if (-not (Select-String -Path 'selftest_single.txt' -Pattern '^ffmpeg: .*_MEI' -Quiet)) {
             throw 'The single-file .exe did not use its built-in FFmpeg.'
+          }
+          foreach ($n in 'zip', 'single') {
+            if (-not (Select-String -Path "selftest_$n.txt" -Pattern '^gif: .*gifsicle' -Quiet)) {
+              throw "The $n .exe did not shrink the GIF with gifsicle."
+            }
           }
           if (-not (Select-String -Path 'selftest_zip.txt' -Pattern '^AI add-on: found' -Quiet)) {
             throw 'The zip version did not find its AI add-on.'

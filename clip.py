@@ -30,6 +30,42 @@ class ClipSettings:
     fps: float = 15.0         # 0 = original frame rate
     loop: bool = True         # play forever (GIF / WebP)
     grain: bool = False       # light grain reduction (much smaller files)
+    squeeze: int = 30         # GIF only, gifsicle: 0 = lossless optimising, 30 = looks the same, 80 = smallest
+
+
+SQUEEZE = {30: "Smaller - looks the same (recommended)", 80: "Smallest - faint streaks in the grain",
+           0: "Standard - no lossy squeezing"}
+
+
+def gifsicle() -> str | None:
+    """Gifsicle (bundled next to FFmpeg): shrinks GIFs after FFmpeg has made them."""
+    try:
+        return dc.find_tool("gifsicle")
+    except FileNotFoundError:
+        return None
+
+
+def _squeeze(path: str, level: int, cancel=None) -> bool:
+    """Optimise a GIF with gifsicle: -O3 (lossless: only redraws what changes between frames),
+    plus --lossy=level, which lets LZW compression reuse runs of nearly-matching pixels. At 30
+    the difference can't be seen on analog footage; files get 20-30% smaller. False if gifsicle
+    isn't there (the GIF stays as FFmpeg made it)."""
+    exe = gifsicle()
+    if exe is None:
+        return False
+    import enhance as en
+    tmp = path + ".squeeze.gif"
+    try:
+        en._run([exe, "-O3", *([f"--lossy={level}"] if level else []), "--no-warnings", path, "-o", tmp],
+                cancel, "Shrinking the GIF (gifsicle)")
+        if os.path.exists(tmp) and 0 < os.path.getsize(tmp) < os.path.getsize(path):
+            os.replace(tmp, path)
+        return True
+    except RuntimeError:
+        return False                  # the FFmpeg GIF is fine as it is
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 DEFAULTS = {"gif": dict(width=640, fps=15.0), "webp": dict(width=640, fps=20.0), "mp4": dict(width=0, fps=0.0)}
@@ -137,12 +173,20 @@ def export(s: dc.Session, out: str, t0: float, t1: float, cs: ClipSettings, prog
         lst = os.path.join(tmp, "concat.txt")
         dur = dc.write_concat_list(pieces, lst, tmp, cancel)
         label = f"Making the {cs.fmt.upper()}..."
-        dc._run_ffmpeg_progress(_cmd(s, lst, cs, out), dur, progress, cancel, label)
+        dc._run_ffmpeg_progress(_cmd(s, lst, cs, out), dur,
+                                (lambda f, m: progress(0.85 * f, m)) if progress and cs.fmt == "gif" else progress,
+                                cancel, label)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if not os.path.exists(out) or os.path.getsize(out) == 0:
         raise RuntimeError("FFmpeg did not write the file.")
-    return {"path": out, "size": os.path.getsize(out), "duration": dur, "dims": out_size(s, cs)}
+    squeezed = False
+    if cs.fmt == "gif":
+        if progress:
+            progress(0.88, "Shrinking the GIF (gifsicle)...")
+        squeezed = _squeeze(out, cs.squeeze, cancel)
+    return {"path": out, "size": os.path.getsize(out), "duration": dur, "dims": out_size(s, cs),
+            "squeezed": squeezed}
 
 
 def estimate(s: dc.Session, t0: float, t1: float, cs: ClipSettings, cancel=None) -> float | None:
@@ -162,6 +206,8 @@ def estimate(s: dc.Session, t0: float, t1: float, cs: ClipSettings, cancel=None)
         dc._run_ffmpeg_progress(_cmd(s, lst, cs, out, start, sample), sample, None, cancel, "")
         if not os.path.exists(out):
             return None
+        if cs.fmt == "gif":
+            _squeeze(out, cs.squeeze, cancel)
         return os.path.getsize(out) * dur / max(0.1, sample)
     finally:
         shutil.rmtree(work, ignore_errors=True)

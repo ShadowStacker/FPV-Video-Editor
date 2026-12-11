@@ -40,7 +40,7 @@ into one clean video:
 
 ## Download
 
-Go to **[Releases](../../releases/latest)**. The file names carry the version (for example `1.6.0`):
+Go to **[Releases](../../releases/latest)**. The file names carry the version (for example `1.6.1`):
 
 | File | What it is |
 |---|---|
@@ -161,6 +161,10 @@ the lossless export.
 - **Estimated file size**, measured by making a short piece of the clip for real, with a warning when it's
   over 10 MB (a common upload limit, e.g. Discord without Nitro).
 - GIFs use a palette made for each clip (FFmpeg's two-pass palettegen / paletteuse), so colours don't band.
+- **GIF compression** (gifsicle, bundled): **Smaller - looks the same** (default: lossless frame optimising
+  plus light "lossy" LZW compression; 20-30% smaller, no visible difference on analog footage),
+  **Smallest** (about 40% smaller; faint streaks in the grain if you look closely) or **Standard** (lossless
+  optimising only).
 
 Why GIFs of analog footage are big: GIF compression relies on parts of the picture staying the same
 between frames, and analog grain and camera motion change nearly every pixel. As a guide, a moving 720p
@@ -341,7 +345,7 @@ Long HD-mode files are analysed in parallel chunks, which gives exactly the same
 
 Every push to `main` builds and tests everything on GitHub Actions (download the builds from the run's
 **Artifacts**). To publish a version, create a release whose tag matches `APP_VERSION` in
-`dvr_core.py` (for example `v1.6.0`); the build attaches the downloads and the models to it.
+`dvr_core.py` (for example `v1.6.1`); the build attaches the downloads and the models to it.
 
 | File | Contents |
 |---|---|
@@ -361,7 +365,9 @@ Every push to `main` builds and tests everything on GitHub Actions (download the
 ## Licences
 
 The bundled `ffmpeg.exe` / `ffprobe.exe` come from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)
-(LGPL build); their licence is in the zip download as `FFMPEG-LICENSE.txt`. The AI add-on contains
+(LGPL build); their licence is in the zip download as `FFMPEG-LICENSE.txt`. [Gifsicle](https://www.lcdf.org/gifsicle/)
+(GPL-2.0, the Windows build from MSYS2) is bundled as a separate program; its licence is in the zip as
+`GIFSICLE-LICENSE.txt`. The AI add-on contains
 [Real-ESRGAN ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN) (BSD-3-Clause),
 [RIFE ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) (MIT), [TNTwise's fork](https://github.com/TNTwise/rife-ncnn-vulkan) (MIT) and [ncnn](https://github.com/Tencent/ncnn)
 (BSD-3-Clause). The program uses [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT),

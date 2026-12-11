@@ -105,6 +105,14 @@ class ClipDialog(tk.Toplevel):
         self.cb_loop = ttk.Checkbutton(f, text="Loop forever", variable=self.v_loop, command=self._changed)
         self.cb_loop.grid(row=r, column=1, columnspan=3, sticky="w", pady=(6, 0))
         r += 1
+        ttk.Label(f, text="GIF compression").grid(row=r, column=0, sticky="w", pady=(4, 0))
+        self.v_squeeze = tk.StringVar(value=clip.SQUEEZE.get(self.cs.squeeze, clip.SQUEEZE[30]))
+        self.cb_squeeze = ttk.Combobox(f, values=list(clip.SQUEEZE.values()), textvariable=self.v_squeeze,
+                                       state="readonly", width=36)
+        self.cb_squeeze.grid(row=r, column=1, columnspan=3, sticky="w", pady=(4, 0))
+        self.cb_squeeze.bind("<<ComboboxSelected>>", lambda e: self._changed())
+        self.have_gifsicle = clip.gifsicle() is not None
+        r += 1
         self.v_grain = tk.BooleanVar(value=self.cs.grain)
         ttk.Checkbutton(f, text="Light grain reduction (smaller file; most noticeable on steady shots)",
                         variable=self.v_grain, command=self._changed).grid(row=r, column=1, columnspan=3, sticky="w")
@@ -179,6 +187,7 @@ class ClipDialog(tk.Toplevel):
         cs.fps = self.fpss.get(self.v_fps.get(), 0.0)
         cs.loop = bool(self.v_loop.get())
         cs.grain = bool(self.v_grain.get())
+        cs.squeeze = next((k for k, v in clip.SQUEEZE.items() if v == self.v_squeeze.get()), 30)
         return cs
 
     def _fmt_changed(self):
@@ -191,6 +200,7 @@ class ClipDialog(tk.Toplevel):
         cs = self._read()
         clip.save_settings(cs)
         self.cb_loop.configure(state="disabled" if cs.fmt == "mp4" else "normal")
+        self.cb_squeeze.configure(state="readonly" if (cs.fmt == "gif" and self.have_gifsicle) else "disabled")
         rng = self._range()
         if rng is None:
             self.lbl_len.configure(text="Type times like 14:35.2; the end must be after the start.")
@@ -218,7 +228,7 @@ class ClipDialog(tk.Toplevel):
         self.est_cancel = threading.Event()
         self._est_gen += 1
         gen, cancel = self._est_gen, self.est_cancel
-        settings = clip.ClipSettings(cs.fmt, cs.width, cs.fps, cs.loop, cs.grain)
+        settings = clip.ClipSettings(cs.fmt, cs.width, cs.fps, cs.loop, cs.grain, cs.squeeze)
 
         def work():
             try:
@@ -250,7 +260,7 @@ class ClipDialog(tk.Toplevel):
         self.cancel.clear()
         self.btn_go.configure(state="disabled")
         self.btn_cancel.configure(state="normal")
-        settings = clip.ClipSettings(cs.fmt, cs.width, cs.fps, cs.loop, cs.grain)
+        settings = clip.ClipSettings(cs.fmt, cs.width, cs.fps, cs.loop, cs.grain, cs.squeeze)
 
         def work():
             try:

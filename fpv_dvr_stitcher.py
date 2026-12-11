@@ -1682,7 +1682,9 @@ def selftest(report_path: str, clips: list[str]) -> int:
             for fmt in ("gif", "webp"):
                 gp = os.path.join(os.path.dirname(os.path.abspath(report_path)), f"selftest_clip.{fmt}")
                 gr = clip.export(s, gp, t0, t0 + 2.0, clip.ClipSettings(fmt, 320, 10.0, True, True))
-                lines.append(f"{fmt}: {gr['dims'][0]}x{gr['dims'][1]}, {clip.fmt_bytes(gr['size'])} -> {gp}")
+                lines.append(f"{fmt}: {gr['dims'][0]}x{gr['dims'][1]}, {clip.fmt_bytes(gr['size'])}"
+                             + (f", shrunk by gifsicle ({clip.gifsicle()})" if gr.get("squeezed") else "")
+                             + f" -> {gp}")
                 gui_ok = gui_ok and gr["size"] > 0
             lines.append(f"AI add-on: {'found' if en.ai_installed() else 'not installed'}")
             import models as mdl
