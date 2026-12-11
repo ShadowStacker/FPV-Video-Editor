@@ -347,7 +347,7 @@ def main() -> int:
                 r = clip.export(s, os.path.join(d, f"sq{lv}.gif"), t0, t1, clip.ClipSettings("gif", 320, 10.0, True,
                                                                                          False, lv))
                 sizes[lv] = r["size"]
-            check(r["squeezed"] and sizes[30] < sizes[0] and sizes[80] <= sizes[30],
+            check(r["squeezed"] and sizes[30] < 0.9 * sizes[0] and sizes[80] < sizes[30],
                   f"gifsicle shrinks the GIF: {clip.fmt_bytes(sizes[0])} -> {clip.fmt_bytes(sizes[30])} (looks the same) "
                   f"-> {clip.fmt_bytes(sizes[80])} (smallest)")
         else:

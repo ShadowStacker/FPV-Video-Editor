@@ -45,6 +45,30 @@ def gifsicle() -> str | None:
         return None
 
 
+_GIFSICLE_NEW: dict[str, bool] = {}
+
+
+def _lossy_args(exe: str, level: int) -> list[str]:
+    """gifsicle 1.96 changed how --lossy measures colour errors: the same number compresses much
+    less. With --gamma=1 it works like before, but more strongly, so 1.96+ gets smaller numbers
+    that give the same quality as 30 / 80 did in 1.94 (measured: same PSNR and file size)."""
+    if not level:
+        return []
+    if exe not in _GIFSICLE_NEW:
+        import re
+        import subprocess
+        try:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20,
+                                 **dc._popen_kwargs()).stdout
+            m = re.search(r"(\d+)\.(\d+)", out)
+            _GIFSICLE_NEW[exe] = bool(m) and (int(m.group(1)), int(m.group(2))) >= (1, 96)
+        except Exception:
+            _GIFSICLE_NEW[exe] = False
+    if _GIFSICLE_NEW[exe]:
+        return [f"--lossy={16 if level <= 30 else 40}", "--gamma=1"]
+    return [f"--lossy={level}"]
+
+
 def _squeeze(path: str, level: int, cancel=None) -> bool:
     """Optimise a GIF with gifsicle: -O3 (lossless: only redraws what changes between frames),
     plus --lossy=level, which lets LZW compression reuse runs of nearly-matching pixels. At 30
@@ -56,7 +80,7 @@ def _squeeze(path: str, level: int, cancel=None) -> bool:
     import enhance as en
     tmp = path + ".squeeze.gif"
     try:
-        en._run([exe, "-O3", *([f"--lossy={level}"] if level else []), "--no-warnings", path, "-o", tmp],
+        en._run([exe, "-O3", *_lossy_args(exe, level), "--no-warnings", path, "-o", tmp],
                 cancel, "Shrinking the GIF (gifsicle)")
         if os.path.exists(tmp) and 0 < os.path.getsize(tmp) < os.path.getsize(path):
             os.replace(tmp, path)
