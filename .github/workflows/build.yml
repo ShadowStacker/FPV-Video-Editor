@@ -167,16 +167,20 @@ jobs:
         with:
           msystem: MINGW64
           update: false
-          install: mingw-w64-x86_64-gifsicle
+          install: mingw-w64-x86_64-gcc make
 
-      - name: Gifsicle (shrinks exported GIFs)
+      - name: Gifsicle (shrinks exported GIFs), built from the official source release
         shell: msys2 {0}
         run: |
-          exe=$(command -v gifsicle)
-          cp "$exe" ffmpeg/
-          for dll in $(ldd "$exe" | awk '/mingw64/ {print $3}'); do cp "$dll" ffmpeg/; done
-          lic=$(ls /mingw64/share/licenses/gifsicle/* 2>/dev/null | head -1)
-          if [ -n "$lic" ]; then cp "$lic" ffmpeg/GIFSICLE-LICENSE.txt; fi
+          curl -sSL -o gifsicle.tar.gz https://www.lcdf.org/gifsicle/gifsicle-1.96.tar.gz
+          echo "fd23d279681a6dfe3c15264e33f344045b3ba473da4d19f49e67a50994b077fb  gifsicle.tar.gz" | sha256sum -c -
+          tar xzf gifsicle.tar.gz
+          cd gifsicle-1.96
+          ./configure --disable-gifview --disable-gifdiff LDFLAGS=-static
+          make -j4
+          cp src/gifsicle.exe ../ffmpeg/
+          cp COPYING ../ffmpeg/GIFSICLE-LICENSE.txt
+          cd ..
           ./ffmpeg/gifsicle.exe --version | head -1
           ls -la ffmpeg
 

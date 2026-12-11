@@ -366,7 +366,7 @@ Every push to `main` builds and tests everything on GitHub Actions (download the
 
 The bundled `ffmpeg.exe` / `ffprobe.exe` come from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)
 (LGPL build); their licence is in the zip download as `FFMPEG-LICENSE.txt`. [Gifsicle](https://www.lcdf.org/gifsicle/)
-(GPL-2.0, the Windows build from MSYS2) is bundled as a separate program; its licence is in the zip as
+(GPL-2.0, built from its official source release by this project's build) is bundled as a separate program; its licence is in the zip as
 `GIFSICLE-LICENSE.txt`. The AI add-on contains
 [Real-ESRGAN ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN) (BSD-3-Clause),
 [RIFE ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) (MIT), [TNTwise's fork](https://github.com/TNTwise/rife-ncnn-vulkan) (MIT) and [ncnn](https://github.com/Tencent/ncnn)
