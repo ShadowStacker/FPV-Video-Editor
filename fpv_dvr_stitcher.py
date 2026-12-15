@@ -7,6 +7,7 @@ between batteries, review the result on a timeline, and export one video.
 from __future__ import annotations
 
 import io
+import json
 import os
 import queue
 import shutil
@@ -19,7 +20,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 import numpy as np
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageEnhance, ImageTk
 
 import chapters_ui
 import clip_ui
@@ -44,7 +45,10 @@ COL_EDGE_HOVER = "#3d8fe0"
 COL_SPLIT = "#e8620c"        # marker of a split you made
 COL_MARK = "#6d6d6d"         # marker of a cut found by Analyse
 COL_GOOD_PALE, COL_WEAK_PALE, COL_SNOW_PALE = "#97cea2", "#f7cf8f", "#e39a95"
-PREVIEW_W, PREVIEW_H = 320, 240
+PREVIEW_W, PREVIEW_H = 320, 240     # smallest preview box
+PREVIEW_MAX_W = 560                  # widest preview box beside the settings (Bigger preview has no limit)
+PREVIEW_BG = (32, 32, 32)
+MKV_SHAPES = {"auto": "As recorded", "169": "Show as 16:9", "43": "Show as 4:3"}
 X0 = 10                    # timeline margin (px)
 RULER_H = 20               # time ruler at the top of the timeline
 Y_FLAG, Y_GRIP = 22, 36    # chapter flags, marker grips
@@ -57,7 +61,40 @@ TIP_W = 176                # hover preview width (px)
 RULER_STEPS = (0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600)
 SPEED_LABELS = {"½×": 0.5, "1×": 1.0, "2×": 2.0, "4×": 4.0, "8×": 8.0}
 MODES = ("As exported", "Original")
-EDIT_KEYS = {"i": "start", "o": "end", "s": "split", "x": "toggle", "p": "around", "c": "chapter", "g": "gif"}
+EDIT_KEYS = {"i": "start", "o": "end", "s": "split", "x": "toggle", "p": "around", "c": "chapter", "g": "gif",
+             "v": "bigprev"}
+
+
+def shape_name(w: int, h: int) -> str:
+    """'16:9', '4:3', '9:16 vertical'... for the preview's title."""
+    a = w / max(1, h)
+    for name, v in (("16:9", 16 / 9), ("4:3", 4 / 3), ("3:2", 1.5), ("1:1 square", 1.0), ("9:16 vertical", 9 / 16),
+                    ("3:4 vertical", 0.75), ("4:5 vertical", 0.8), ("21:9", 21 / 9)):
+        if abs(a - v) / v < 0.03:
+            return name
+    return "vertical" if a < 1 else f"{a:.2f}:1"
+
+
+def _ui_file() -> str:
+    return os.path.join(en.APP_DATA, "window.json")
+
+
+def load_ui() -> dict:
+    try:
+        with open(_ui_file(), encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_ui(d: dict) -> None:
+    try:
+        os.makedirs(en.APP_DATA, exist_ok=True)
+        with open(_ui_file(), "w", encoding="utf-8") as fh:
+            json.dump(d, fh, indent=1)
+    except Exception:
+        pass
 
 
 def parse_time(text: str) -> float | None:
@@ -99,6 +136,11 @@ class App:
         self.preview_t: float | None = None          # moment shown in the preview (used by Enhance)
         self.play_t = 0.0                            # playhead (session time)
         self.view: tuple[float, float] | None = None # zoomed timeline range (None = whole recording)
+        self.ui = load_ui()                          # window layout remembered between runs
+        self.prev_box = (PREVIEW_W, PREVIEW_H)       # size of the preview picture area (pixels)
+        self.frame_overlay = None                    # crop of an open export window, drawn on the preview
+        self.v_big = tk.BooleanVar(value=False)      # Bigger preview: clip list and settings hidden
+        self._box_job = None
         self.sel_mark: int | None = None             # selected marker k (start of part k), nudged by arrows
         self.hover_mark: int | None = None
         self.snap_guide = None                       # (time, what) while a dragged marker is snapped
@@ -147,6 +189,13 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.quit)
         self.root.after(100, self._poll)
         self.root.after(300, self._check_ffmpeg)
+        self.root.after(150, self._restore_layout)
+
+    def _restore_layout(self):
+        self._set_top_height(self.ui.get("top_h"))
+        if self.ui.get("big"):
+            self.v_big.set(True)
+            self._big_changed()
 
     def quit(self):
         self.pause()
@@ -174,6 +223,11 @@ class App:
         em.add_separator()
         em.add_command(label="Download AI add-on...", command=self.download_ai)
         mb.add_cascade(label="Enhance", menu=em)
+        vm = tk.Menu(mb, tearoff=0)
+        vm.add_checkbutton(label="Bigger preview", accelerator="V", variable=self.v_big,
+                           command=self._big_changed)
+        vm.add_command(label="Preview window", command=self.open_pop)
+        mb.add_cascade(label="View", menu=vm)
         hm = tk.Menu(mb, tearoff=0)
         hm.add_command(label="Save diagnostics...", command=self.save_diag)
         hm.add_command(label="Keyboard shortcuts", command=self.show_keys)
@@ -253,11 +307,20 @@ class App:
         self.files_lbl = ttk.Label(top, text="No files added")
         self.files_lbl.pack(side="left", padx=12)
 
-        mid = ttk.Frame(r, padding=(10, 6))
-        mid.pack(fill="x")
+        # the top row (clips, settings, preview) and the rest, with a handle between them to drag
+        self.paned = tk.PanedWindow(r, orient="vertical", sashwidth=8, sashrelief="flat", bd=0,
+                                    bg="#d6d6d6", opaqueresize=True)
+        self.paned.pack(fill="both", expand=True)
+        mid = ttk.Frame(self.paned, padding=(10, 6))
+        lower = ttk.Frame(self.paned)
+        self.mid, self.lower = mid, lower
+        self.paned.add(mid, minsize=230, stretch="never")
+        self.paned.add(lower, minsize=300, stretch="always")
+        self.paned.bind("<ButtonRelease-1>", lambda e: self._sash_moved())
         # file list
         lf = ttk.LabelFrame(mid, text="DVR clips (played in name order)", padding=4)
         lf.pack(side="left", fill="both", expand=True)
+        self.lf = lf
         self.lb = tk.Listbox(lf, selectmode="extended", height=9, activestyle="none")
         sb = ttk.Scrollbar(lf, orient="vertical", command=self.lb.yview)
         self.lb.configure(yscrollcommand=sb.set)
@@ -267,6 +330,7 @@ class App:
         # settings
         sf = ttk.LabelFrame(mid, text="Settings", padding=8)
         sf.pack(side="left", fill="y", padx=8)
+        self.sf = sf
         defaults = dc.Settings()
         self.v_min = tk.StringVar(value=f"{defaults.min_cut:g}")
         self.v_pad = tk.StringVar(value=f"{defaults.pad:.1f}")
@@ -313,10 +377,24 @@ class App:
         ttk.Label(sf, text="Output:").grid(row=row, column=0, sticky="w")
         row += 1
         ttk.Radiobutton(sf, text="AVI - same format as the originals", value=".avi",
-                        variable=self.v_fmt).grid(row=row, column=0, columnspan=3, sticky="w")
+                        variable=self.v_fmt, command=self._fmt_changed).grid(row=row, column=0, columnspan=3,
+                                                                             sticky="w")
         row += 1
         ttk.Radiobutton(sf, text="MKV - adds a chapter marker for each flight", value=".mkv",
-                        variable=self.v_fmt).grid(row=row, column=0, columnspan=3, sticky="w")
+                        variable=self.v_fmt, command=self._fmt_changed).grid(row=row, column=0, columnspan=3,
+                                                                             sticky="w")
+        row += 1
+        mk = ttk.Frame(sf)
+        mk.grid(row=row, column=0, columnspan=3, sticky="w", padx=(22, 0))
+        self.v_mkv_shape = tk.StringVar(value=MKV_SHAPES["auto"])
+        self.v_mkv_rot = tk.StringVar(value="0°")
+        self.cb_mkv_shape = ttk.Combobox(mk, values=list(MKV_SHAPES.values()), textvariable=self.v_mkv_shape,
+                                         state="disabled", width=13)
+        self.cb_mkv_shape.pack(side="left")
+        ttk.Label(mk, text="turn").pack(side="left", padx=(6, 3))
+        self.cb_mkv_rot = ttk.Combobox(mk, values=["0°", "90°", "180°", "270°"], textvariable=self.v_mkv_rot,
+                                       state="disabled", width=5)
+        self.cb_mkv_rot.pack(side="left")
         row += 1
         ttk.Checkbutton(sf, text="Also save signal-loss report (snapshots + clips)",
                         variable=self.v_report).grid(row=row, column=0, columnspan=3, sticky="w", pady=(4, 0))
@@ -329,11 +407,15 @@ class App:
         # preview (a small player)
         pf = ttk.LabelFrame(mid, text="Preview", padding=4)
         pf.pack(side="left", fill="y")
-        # a blank image makes the label size itself in pixels (not text lines)
+        self.pf = pf
+        # the picture area takes the height of the top row; its width follows the video's shape
+        self.prev_area = tk.Frame(pf, bg="#202020", width=PREVIEW_W, height=PREVIEW_H)
+        self.prev_area.pack_propagate(False)
         self._blank = tk.PhotoImage(width=PREVIEW_W, height=PREVIEW_H)
-        self.prev = tk.Label(pf, image=self._blank, width=PREVIEW_W, height=PREVIEW_H, bg="#202020", fg="#bbbbbb",
+        self.prev = tk.Label(self.prev_area, image=self._blank, bg="#202020", fg="#bbbbbb", bd=0,
                              text="Click the timeline or\na segment to preview", compound="center")
-        self.prev.pack()
+        self.prev.pack(fill="both", expand=True)
+        self.prev_area.bind("<Configure>", self._area_resized)
         self.prev.bind("<Double-Button-1>", lambda e: self.open_pop())
         ctl = ttk.Frame(pf)
         ctl.pack(fill="x", pady=(3, 0))
@@ -351,10 +433,13 @@ class App:
         cb.bind("<<ComboboxSelected>>", lambda e: (self._restart_play(), self._caption()))
         ttk.Button(ctl, text="⤢", width=3, style="Tool.TButton", command=self.open_pop).pack(side="right")
         self.prev_cap = ttk.Label(pf, text="", width=46, anchor="center", justify="center")
-        self.prev_cap.pack(fill="x")
+        self.prev_cap.pack(side="bottom", fill="x")
+        ctl.pack_forget()
+        ctl.pack(side="bottom", fill="x", pady=(3, 0))
+        self.prev_area.pack(side="top", fill="both", expand=True)
 
         # analyse / export bar
-        bar = ttk.Frame(r, padding=(10, 2))
+        bar = ttk.Frame(lower, padding=(10, 2))
         bar.pack(fill="x")
         self.btn_an = ttk.Button(bar, text="1.  Analyse", style="Big.TButton", command=self.analyse)
         self.btn_an.pack(side="left")
@@ -370,7 +455,7 @@ class App:
         self.summary.pack(side="left", padx=14)
 
         # timeline
-        tf = ttk.Frame(r, padding=(10, 4))
+        tf = ttk.Frame(lower, padding=(10, 4))
         tf.pack(fill="x")
         tb = ttk.Frame(tf)
         tb.pack(fill="x", pady=(0, 3))
@@ -413,7 +498,7 @@ class App:
         ttk.Label(leg, text="     ⚠ = signal faded before it was lost").pack(side="left")
 
         # segments table
-        tb = ttk.Frame(r, padding=(10, 4, 10, 4))
+        tb = ttk.Frame(lower, padding=(10, 4, 10, 4))
         tb.pack(fill="both", expand=True)
         cols = ("n", "start", "end", "len", "action", "what", "src")
         self.tv = ttk.Treeview(tb, columns=cols, show="headings", selectmode="browse")
@@ -445,6 +530,11 @@ class App:
         self.status.pack(fill="x")
 
     # --------------------------------------------------------------- files
+    def _fmt_changed(self):
+        st = "readonly" if self.v_fmt.get() == ".mkv" else "disabled"
+        self.cb_mkv_shape.configure(state=st)
+        self.cb_mkv_rot.configure(state=st)
+
     def _set_files(self, files):
         seen, out = set(), []
         for f in sorted(files, key=dc.natural_key):
@@ -467,6 +557,7 @@ class App:
         self.history = []
         self.view = None
         self.sel_mark = None
+        self.pf.configure(text="Preview")
         self.play_t = 0.0
         self._chapters_cache = None
         self.btn_ex.configure(state="disabled")
@@ -673,6 +764,17 @@ class App:
         if os.path.normcase(os.path.abspath(out)) in srcs:
             messagebox.showerror(dc.APP_NAME, "Choose a different file name - that is one of the original clips.")
             return
+        odd = s.shapes()
+        if odd and not messagebox.askyesno(dc.APP_NAME, (
+                "These files have a different picture size from the first one "
+                f"({s.display_size[0]}x{s.display_size[1]}):\n\n"
+                + "\n".join(f"  {n}: {w}x{h}" for n, (w, h) in odd[:8])
+                + "\n\nA lossless export copies the pictures as they are, so most players show the joined "
+                  "file badly. Enhance video and Export GIF / clip fit every file into one frame instead.\n\n"
+                  "Export losslessly anyway?")):
+            return
+        mkv_shape = next((k for k, v in MKV_SHAPES.items() if v == self.v_mkv_shape.get()), "auto")
+        mkv_rot = int(self.v_mkv_rot.get().rstrip("°") or 0)
         self.pause()
         self.cancel.clear()
         self._set_busy(True)
@@ -682,7 +784,7 @@ class App:
         def work():
             try:
                 info = dc.export_video(s, out, lambda f, m: self.q.put(("progress", f, m)), self.cancel,
-                                       chapters_txt=chtxt)
+                                       chapters_txt=chtxt, shape=mkv_shape, rotate=mkv_rot)
                 rep = None
                 if want_report:
                     rep = dc.write_report(s, out, lambda f, m: self.q.put(("progress", f, m)), self.cancel)
@@ -769,11 +871,21 @@ class App:
         self.fill_table()
         self.draw_timeline()
         n_warn = sum(1 for g in s.segments if g.warn)
-        txt = ("Analysis done. Space plays the preview. Drag the black box's edges on the timeline, double-click "
+        txt = ("Analysis done. Space plays the preview. Drag a marker on the timeline to move a cut, double-click "
                "a Start or End time to type it, or right-click for more.")
         if n_warn:
             txt = f"⚠ {n_warn} suspicious signal loss{'es' if n_warn > 1 else ''} found.  " + txt
+        odd = s.shapes()
+        if odd:
+            txt = (f"⚠ {len(odd)} file{'s' if len(odd) > 1 else ''} with a different picture size "
+                   f"({odd[0][0]}: {odd[0][1][0]}x{odd[0][1][1]}). Enhance video and GIF / clip fit them into one "
+                   f"frame; the lossless export can't join them cleanly.  ") + txt
         self.status.configure(text=txt)
+        w, h = s.display_size
+        self.pf.configure(text=f"Preview  ·  {w}x{h}  ·  {shape_name(w, h)}" + ("  (mixed sizes)" if odd else ""))
+        if not self.v_big.get():      # vertical video gets a taller top row (each shape remembers its own)
+            self._set_top_height(self.ui.get(self._top_key(), 470 if h > w else None))
+        self._fit_area()
         warn_rows = [i for i, g in enumerate(s.segments) if g.warn]
         first = warn_rows[0] if warn_rows else next((i for i, g in enumerate(s.segments) if g.action == "keep"), 0)
         if s.segments:
@@ -978,6 +1090,10 @@ class App:
         s = self.session
         if s is None or self.busy:
             return
+        if a == "bigprev":
+            self.v_big.set(not self.v_big.get())
+            self._big_changed()
+            return
         if a in ("chapters", "zoomsel", "zoomall", "around", "gif"):
             pass
         elif self._locked():
@@ -1179,7 +1295,7 @@ class App:
         self._draw_playhead()
         self.thumb_req += 1
         req = self.thumb_req
-        width = self._pop_size()[0] if self.pop is not None else PREVIEW_W
+        width = self._grab_w()
         tt = self.play_t
 
         def work():
@@ -1214,13 +1330,24 @@ class App:
 
     def _show_img(self, img: Image.Image):
         self._last_img = img
-        w, h = pl.fit(img.width, img.height, PREVIEW_W, PREVIEW_H)
+        bw, bh = self.prev_box
+        w, h = pl.fit(img.width, img.height, bw, bh)
         small = img if (img.width, img.height) == (w, h) else img.resize((w, h), Image.BILINEAR)
-        if self._img_main is not None and (self._img_main.width(), self._img_main.height()) == (w, h):
-            self._img_main.paste(small)
+        box = Image.new("RGB", (bw, bh), PREVIEW_BG)
+        x0, y0 = (bw - w) // 2, (bh - h) // 2
+        box.paste(small, (x0, y0))
+        if self.frame_overlay is not None:      # what the open export window keeps
+            fx, fy, fw, fh = self.frame_overlay
+            rx, ry, rw, rh = x0 + round(fx * w), y0 + round(fy * h), max(2, round(fw * w)), max(2, round(fh * h))
+            inner = box.crop((rx, ry, rx + rw, ry + rh))
+            box.paste(ImageEnhance.Brightness(box.crop((x0, y0, x0 + w, y0 + h))).enhance(0.45), (x0, y0))
+            box.paste(inner, (rx, ry))
+            ImageDraw.Draw(box).rectangle((rx, ry, rx + rw - 1, ry + rh - 1), outline="#ffd400", width=2)
+        if self._img_main is not None and (self._img_main.width(), self._img_main.height()) == (bw, bh):
+            self._img_main.paste(box)
         else:
-            self._img_main = ImageTk.PhotoImage(small)
-            self.prev.configure(image=self._img_main, text="", width=PREVIEW_W, height=PREVIEW_H)
+            self._img_main = ImageTk.PhotoImage(box)
+            self.prev.configure(image=self._img_main, text="")
         if self.pop is not None:
             pw, ph = self._pop_size()
             w2, h2 = pl.fit(img.width, img.height, pw, ph)
@@ -1230,6 +1357,100 @@ class App:
             else:
                 self._img_pop = ImageTk.PhotoImage(big)
                 self.pop_img.configure(image=self._img_pop)
+
+    # ---- the preview box: its size follows the top row and the video's shape --------
+    def _grab_w(self) -> int:
+        """Width to grab still frames at, so they fill the preview (or the preview window)."""
+        bw, bh = self._pop_size() if self.pop is not None else self.prev_box
+        if self.session is None:
+            return bw
+        dw, dh = self.session.display_size
+        return max(160, pl.fit(dw, dh, bw, bh)[0])
+
+    def _area_resized(self, ev):
+        box = (max(PREVIEW_W // 2, ev.width), max(PREVIEW_H // 2, ev.height))
+        if box == self.prev_box:
+            return
+        self.prev_box = box
+        self._blank.configure(width=box[0], height=box[1])
+        if self._img_main is not None and (self._img_main.width(), self._img_main.height()) != box:
+            self._img_main = None
+            self.prev.configure(image=self._blank)
+        if self._last_img is not None:
+            self._show_img(self._last_img)
+        self._fit_area()
+        if self._box_job is not None:
+            self.root.after_cancel(self._box_job)
+        self._box_job = self.root.after(250, self._box_settled)
+
+    def _box_settled(self):
+        """Grab or play again at the new size once the box stops changing."""
+        self._box_job = None
+        if self.pop is not None or self.session is None:
+            return
+        if self.player is not None:
+            self.play(keep_stop=True)
+        elif self._last_img is not None:
+            self.show_at(self.play_t)
+
+    def _fit_area(self):
+        """Beside the settings, the preview is as wide as the video's shape needs at this height."""
+        if self.v_big.get() or self.session is None:
+            return
+        dw, dh = self.session.display_size
+        want = int(min(PREVIEW_MAX_W, max(PREVIEW_W, round(self.prev_box[1] * dw / dh))))
+        if abs(int(self.prev_area.cget("width")) - want) > 3:
+            self.prev_area.configure(width=want)
+
+    def _big_changed(self):
+        """Bigger preview: the clip list and settings make room for the preview."""
+        big = bool(self.v_big.get())
+        if big:
+            self.lf.pack_forget()
+            self.sf.pack_forget()
+            self.pf.pack_configure(fill="both", expand=True)
+            self._normal_top = self._top_height()
+            portrait = self.session is not None and self.session.display_size[1] > self.session.display_size[0]
+            self._set_top_height(max(self._normal_top, self.ui.get(self._top_key(), 560 if portrait else 440)))
+        else:
+            self.lf.pack(side="left", fill="both", expand=True, before=self.pf)
+            self.sf.pack(side="left", fill="y", padx=8, before=self.pf)
+            self.pf.pack_configure(fill="y", expand=False)
+            self._set_top_height(getattr(self, "_normal_top", None) or self.ui.get(self._top_key()))
+            self._fit_area()
+        self.ui["big"] = big
+        save_ui(self.ui)
+
+    def _top_height(self) -> int:
+        try:
+            return int(self.paned.sash_coord(0)[1])
+        except (tk.TclError, IndexError):
+            return self.mid.winfo_height()
+
+    def _set_top_height(self, h):
+        if not h:
+            return
+        if self.paned.winfo_height() < 400:       # not laid out yet
+            self.root.after(100, lambda: self._set_top_height(h))
+            return
+        avail = self.paned.winfo_height() - 300 - 8
+        h = int(max(230, min(h, avail if avail > 230 else h)))
+        self.root.after_idle(lambda: self.paned.sash_place(0, 0, h))
+
+    def _top_key(self) -> str:
+        s = self.session
+        portrait = s is not None and s.display_size[1] > s.display_size[0]
+        return ("big_h" if self.v_big.get() else "top_h") + ("_vert" if portrait else "")
+
+    def _sash_moved(self):
+        self.ui[self._top_key()] = self._top_height()
+        save_ui(self.ui)
+
+    def set_frame_overlay(self, rect):
+        """An export window's crop (fractions x, y, w, h of the frame), drawn on the preview; None hides it."""
+        self.frame_overlay = rect
+        if self._last_img is not None and self.player is None:
+            self._show_img(self._last_img)
 
     def step(self, frames: int):
         s = self.session
@@ -1254,9 +1475,9 @@ class App:
 
     # ---- playing ---------------------------------------------------------
     def _play_size(self) -> tuple[int, int]:
-        c = self.session.clips[0]
-        bw, bh = self._pop_size() if self.pop is not None else (PREVIEW_W, PREVIEW_H)
-        return pl.fit(c.width or 640, c.height or 480, bw, bh)
+        dw, dh = self.session.display_size
+        bw, bh = self._pop_size() if self.pop is not None else self.prev_box
+        return pl.fit(dw, dh, bw, bh)
 
     def toggle_play(self):
         if self.player is not None:
@@ -1367,7 +1588,7 @@ class App:
     # ---- larger preview window ------------------------------------------
     def _pop_size(self) -> tuple[int, int]:
         if self.pop is None:
-            return PREVIEW_W, PREVIEW_H
+            return self.prev_box
         self.pop.update_idletasks()
         return max(320, self.pop_img.winfo_width() - 4), max(180, self.pop_img.winfo_height() - 4)
 
@@ -1379,8 +1600,24 @@ class App:
             return
         top = tk.Toplevel(self.root)
         top.title("Preview")
-        top.geometry("1000x640")
+        dw, dh = self.session.display_size
+        self._pop_key = "pop_vert" if dh > dw else "pop_land"
+        geom = self.ui.get(self._pop_key)
+        if not geom:                  # first time: the video's shape, sized to the screen
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            if dh > dw:
+                ph = int(sh * 0.75)
+                geom = f"{int((ph - 44) * dw / dh) + 8}x{ph}"
+            else:
+                pw = int(min(1000, sw * 0.6))
+                geom = f"{pw}x{int((pw - 8) * dh / dw) + 48}"
+        try:
+            top.geometry(geom)
+        except tk.TclError:
+            top.geometry("1000x640")
         top.configure(bg="#101010")
+        top.bind("<F11>", lambda e: top.attributes("-fullscreen", not top.attributes("-fullscreen")))
+        top.bind("<Escape>", lambda e: top.attributes("-fullscreen", False))
         self.pop_img = tk.Label(top, bg="#101010")
         self.pop_img.pack(fill="both", expand=True)
         bar = ttk.Frame(top, padding=4)
@@ -1389,6 +1626,7 @@ class App:
         self.pop_btn.pack(side="left")
         self.pop_cap = ttk.Label(bar, text="")
         self.pop_cap.pack(side="left", padx=8)
+        ttk.Label(bar, text="F11 full screen", foreground="#777777").pack(side="right", padx=4)
         self.pop = top
         self._img_pop = None
         top.protocol("WM_DELETE_WINDOW", self.close_pop)
@@ -1414,6 +1652,12 @@ class App:
         self.pop = None
         self._img_pop = None
         if top is not None:
+            try:
+                if not top.attributes("-fullscreen"):
+                    self.ui[getattr(self, "_pop_key", "pop_land")] = top.geometry()
+                    save_ui(self.ui)
+            except tk.TclError:
+                pass
             top.destroy()
         if self.player is not None:
             self.play(keep_stop=True)
@@ -1580,7 +1824,7 @@ class App:
         req = self.thumb_req
         cap = (f"{self._mark_name(k)} at {dc.fmt_time(ta, True)}  (rows {k} | {k + 1})\n"
                f"left: last frame before   -   right: first frame after")
-        width = self._pop_size()[0] if self.pop is not None else PREVIEW_W
+        width = self._grab_w()
 
         def work():
             try:
@@ -2153,11 +2397,14 @@ def selftest(report_path: str, clips: list[str]) -> int:
             import clip
             for fmt in ("gif", "webp"):
                 gp = os.path.join(os.path.dirname(os.path.abspath(report_path)), f"selftest_clip.{fmt}")
-                gr = clip.export(s, gp, t0, t0 + 2.0, clip.ClipSettings(fmt, 320, 10.0, True, True))
+                cs = clip.ClipSettings(fmt, 320, 10.0, True, True)
+                if fmt == "webp":           # also the framing filters: square, blurred background
+                    cs.shape, cs.fill = "1:1", "blur"
+                gr = clip.export(s, gp, t0, t0 + 2.0, cs)
                 lines.append(f"{fmt}: {gr['dims'][0]}x{gr['dims'][1]}, {clip.fmt_bytes(gr['size'])}"
                              + (f", shrunk by gifsicle ({clip.gifsicle()})" if gr.get("squeezed") else "")
                              + f" -> {gp}")
-                gui_ok = gui_ok and gr["size"] > 0
+                gui_ok = gui_ok and gr["size"] > 0 and (fmt != "webp" or gr["dims"] == (320, 320))
             lines.append(f"AI add-on: {'found' if en.ai_installed() else 'not installed'}")
             import models as mdl
             lines.append(f"ONNX Runtime providers: {', '.join(mdl.providers()) or 'none'}")

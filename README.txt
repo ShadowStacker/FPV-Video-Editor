@@ -26,12 +26,12 @@ card) or keeps the original size, can smooth it to 60 fps, and saves an MP4.
 GETTING IT (Windows 10/11)
 --------------------------
 Download from  https://github.com/ShadowStacker/FPV-Video-Editor/releases/latest
-(the file names carry the version, for example 1.7.0)
-  FPV-DVR-Stitcher-1.7.0.exe          One file with everything built in - just
+(the file names carry the version, for example 1.8.0)
+  FPV-DVR-Stitcher-1.8.0.exe          One file with everything built in - just
                                       run it. Takes a few seconds to open.
                                       Downloads the AI add-on (~70 MB) the
                                       first time you use AI.
-  FPV-DVR-Stitcher-1.7.0-windows.zip  Same program, starts faster, AI add-on
+  FPV-DVR-Stitcher-1.8.0-windows.zip  Same program, starts faster, AI add-on
                                       included.
                                 Unzip and run "FPV DVR Stitcher.exe", keeping
                                 the other files and the "ai" folder next to it.
@@ -75,7 +75,13 @@ Preview player   Space (or the play button) plays the preview. |< and >| step
                  one frame. Speed: 1/2x to 8x. "As exported" plays only the kept
                  parts, joined like the export; "Original" plays the recording.
                  The larger-window button (or double-click the picture) opens a
-                 bigger preview. The list and the timeline follow the playback.
+                 bigger preview in the video's shape (F11 = full screen). The
+                 list and the timeline follow the playback.
+Preview size     Drag the grey handle under the top row for a taller preview.
+                 View > Bigger preview (or V) hides the clip list and settings
+                 and gives their space to the preview. Vertical video starts
+                 with a taller top row. The preview's title shows the size and
+                 shape; rotation flags and non-square pixels are applied.
 Markers         Every boundary between two parts has a marker on the timeline:
                  orange = a split you made, grey = a cut found by Analyse.
 Moving a cut     Drag its marker (the tab or the line). The parts either side
@@ -144,7 +150,11 @@ Trim post-flight STATS   Cuts the Betaflight statistics screen shown between
                          list, so you can keep any of them with a double-click.
 Output AVI / MKV         AVI = same format as your originals.
                          MKV = same video, plus the chapter markers (one per
-                         flight + your own; VLC: Playback -> Chapter).
+                         flight + your own; VLC: Playback -> Chapter), and
+                         optionally "Show as 16:9 / 4:3" and "turn" flags that
+                         players follow (no pixels change). Files of different
+                         sizes can't be joined cleanly losslessly: the app
+                         warns, and Enhance / GIF fit them into one frame.
 Save chapter list next  Saves ..._chapters.txt (ready to paste into a video
   to exports (default on) description) next to every export. Remembered.
 Signal-loss report       Saves a folder next to the video with report.html:
@@ -164,7 +174,9 @@ cut parts are skipped.
                    (smallest; most sites and chat apps play it like a GIF).
   Range            Starts as the selected part; type times or use the
                    Selected part / 5 s from the playhead / 10 s buttons.
-  Size, frame rate Original or smaller (GIF starts at 640 wide, 15 fps).
+  Frame            Shape, fill, picture shape and turn, as in Enhance (below).
+  Size, frame rate Original or smaller, by the longest side, so vertical clips
+                   stay small too (GIF starts at 640 px, 15 fps).
   Loop forever     GIF and WebP.
   GIF compression  Smaller - looks the same (default, 20-30% smaller),
                    Smallest (about 40% smaller, faint streaks in the grain)
@@ -174,7 +186,7 @@ cut parts are skipped.
 The window shows the expected file size (it makes a short piece for real to
 measure it) and warns above 10 MB, a common upload limit. GIFs of analog
 footage are big because grain and camera motion change nearly every pixel:
-expect about 3 MB per second at 640 wide and 15 fps.
+expect about 3 MB per second at 640 px and 15 fps.
 
 
 ENHANCE VIDEO
@@ -236,7 +248,19 @@ Speed options (all on by default, no effect on quality):
   Work on several steps at once   prepares, AI-upscales and encodes in parallel
   Prepare frames on all cores     splits the preparation into parallel parts
   Denoise on the graphics card    Medium/Strong denoise on the GPU
-Size: 1440p is recommended - video sites encode 1440p uploads better than 1080p.
+Frame and size (also in Export GIF / clip):
+  Shape            Original, 16:9, 9:16 (vertical), 1:1, 4:5 or 4:3.
+  Fill             When the shape differs from the recording's: Crop to fill
+                   (drag the yellow box to choose what to keep; the main
+                   preview shows it too), Fit with black bars, or Fit with a
+                   blurred background. Bars and background are added last, so
+                   the slow steps don't work on them.
+  Picture shape    As recorded, Stretch to 16:9 (16:9 camera on a 4:3
+                   recorder: round gates look oval) or Squeeze to 4:3.
+  Turn             0, 90, 180 or 270 degrees.
+Size: by the short side, shown with the real size (1080p = 1920x1080, or
+1080x1920 vertical). 1440p is recommended - video sites encode 1440p uploads
+better than 1080p.
 The "Estimated time" panel shows how long the export will take. Each preview
 and export measures this PC's speed, so the estimate gets accurate; run one
 "Render 10 s preview" first. Your settings are remembered between runs.

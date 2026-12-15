@@ -14,6 +14,8 @@ into one clean video:
 - **Lets you fine-tune everything**: drag or type the cuts, split parts, play the result as it
   will be exported, undo.
 - **GIFs and short clips**: GIF, animated WebP or MP4 of any part, straight from the recording.
+- **Any picture shape**: vertical, rotated-by-flag and widescreen-flagged footage shows the right way
+  round, and exports can be made vertical (9:16), square, 4:5 or 16:9, cropped or fitted.
 - **Chapters**: one per flight plus your own, written into MKV / MP4 exports and saved as a list
   ready to paste into a video description.
 - **Enhance video**: an optional second export that repairs breakup, cleans up the analog
@@ -40,7 +42,7 @@ into one clean video:
 
 ## Download
 
-Go to **[Releases](../../releases/latest)**. The file names carry the version (for example `1.7.0`):
+Go to **[Releases](../../releases/latest)**. The file names carry the version (for example `1.8.0`):
 
 | File | What it is |
 |---|---|
@@ -81,7 +83,13 @@ DirectX 12 for the models); an NVIDIA RTX card is ideal.
 - **List.** One row per part: start, end, length, Keep/Cut, what happened, and where it starts in
   the original files. Double-click a row (or press **X**) to switch it between Keep and Cut. For a
   loss of signal, selecting the row shows the last clear frame before it.
-- **Preview.** A small player (see below).
+- **Preview.** A player (see below). Its title shows the recording's size and shape, for example
+  `720x1280 · 9:16 vertical`.
+- **The handle under the top row** (the grey bar between the preview and the Analyse buttons) can be
+  dragged to give the preview more height. Vertical recordings start with a taller top row; each shape
+  remembers its own height.
+- **View > Bigger preview** (or **V**) hides the clip list and settings once you have analysed and
+  gives their space to the preview.
 - The summary next to the buttons shows the recorded length, the exported length, the number of
   flights and cuts.
 
@@ -91,7 +99,12 @@ DirectX 12 for the models); an NVIDIA RTX card is ideal.
 - **Space** or ▶ plays; **|◀ ▶|** step one frame (arrow keys too, Shift = 1 second).
 - Speed **½× to 8×**. **As exported** plays only the kept parts, joined exactly like the export;
   **Original** plays the whole recording.
-- **⤢** (or double-click the picture) opens a larger window.
+- **⤢** (or double-click the picture, or View > Preview window) opens a larger window in the video's
+  shape (tall for vertical video). It remembers where you put it; **F11** makes it full screen.
+- The preview always uses the shape the video is meant to be shown at: rotation flags (phones record
+  sideways and flag it) and non-square pixels (a DVR's 720x480 flagged as 16:9) are applied.
+- While the Enhance or GIF / clip window crops the picture, a yellow box on the preview shows what the
+  export keeps.
 - The list and the timeline follow the playback; a zoomed timeline scrolls along.
 
 **Moving cuts and splits**
@@ -149,7 +162,7 @@ markers, and every export saves the list next to the video as `..._chapters.txt`
 | Static = snow covers at least | 95% | How much of the frame must be snow to count as no signal. Lower it if some static isn't cut. |
 | Protect faint picture hidden in static | on | Static that still hides a steady picture (OSD, or a crashed quad seen through the noise) is kept as weak signal. |
 | Trim post-flight STATS screen | on | Cuts the Betaflight statistics screen between disarming and unplugging. The layout is learned from the recording itself. |
-| Output | AVI | AVI = same format as the originals. MKV = the same video plus chapter markers. |
+| Output | AVI | AVI = same format as the originals. MKV = the same video plus chapter markers, and optionally a picture-shape or turn flag (see below). |
 | Save chapter list next to exports | on | Saves `..._chapters.txt` (the chapter list ready to paste into a video description) next to every export. Remembered between runs. |
 | Also save signal-loss report | off | A `report.html` with every loss of signal, the last clear frame, and for suspicious losses the frames from 8 s before and a lossless clip of the last 20 seconds. |
 
@@ -160,6 +173,13 @@ Changing a setting re-runs the detection; your own cut changes are reset and **U
 **2. Export video...** copies the kept frames into one AVI or MKV with FFmpeg stream copy: no
 re-encoding, byte-identical frames, done in seconds. Use this export when looking for a crashed
 quad: it shows exactly what the receiver recorded.
+
+With **MKV**, two options under it are stored as flags that players follow, still without touching a pixel:
+**Show as 16:9 / Show as 4:3** (for a picture that looks squashed or stretched) and **turn** 90° / 180° /
+270°. Cropping and resizing need Enhance video or Export GIF / clip.
+
+If the files have different picture sizes, the app warns after Analyse and before a lossless export:
+a lossless copy can't join them cleanly. Enhance video and GIF / clip fit every file into one frame.
 
 ## Export GIF / clip
 
@@ -172,8 +192,11 @@ the lossless export.
   it like a GIF).
 - **Range:** starts as the selected part (or 5 s from the playhead if the part is long). Type times, or use
   **Selected part**, **5 s from the playhead** or **10 s**.
-- **Size** (original, 960, 640, 480 or 320 wide), **frame rate** (original, 20, 15 or 10 fps) and **loop
-  forever** (GIF / WebP). Each format starts at sensible settings (GIF 640 wide at 15 fps).
+- **Frame:** the same shape, fill, picture-shape and turn options as Enhance video (see
+  [Frame and size](#frame-and-size)), so a vertical or square clip is one click away.
+- **Size** by the longest side (original, 960, 640, 480 or 320 px, shown with the real width x height, so
+  vertical clips stay small too), **frame rate** (original, 20, 15 or 10 fps) and **loop forever** (GIF /
+  WebP). Each format starts at sensible settings (GIF 640 px at 15 fps).
 - **Light grain reduction** (off by default): smaller files, most noticeable on steady shots. Fast camera
   motion changes every pixel anyway, so expect around 10-15% on typical flying.
 - **Estimated file size**, measured by making a short piece of the clip for real, with a warning when it's
@@ -236,8 +259,19 @@ the order shown (the blue numbers), on the recording's own size, before anything
 **60 fps model** (RIFE 4.26, better on fast motion, or the original RIFE 4.6; if 4.26 fails on a PC the
 program switches to 4.6 by itself).
 
-**Output:** 1080p / **1440p** (recommended: video sites encode 1440p uploads with more bitrate, even
-for analog footage) / 4K, and the codec (Auto, HEVC, H.264, AV1). Encoding uses NVIDIA NVENC, AMD AMF
+<a id="frame-and-size"></a>**Frame and size** (also in Export GIF / clip):
+- **Shape:** Original, 16:9, 9:16 (vertical), 1:1, 4:5 or 4:3.
+- **Fill**, when the shape differs from the recording's: **Crop to fill** (drag the yellow box on the
+  little picture to choose what to keep; the main preview shows it too), **Fit, black bars**, or **Fit,
+  blurred background** (the whole picture over a blurred, darkened copy of itself). Bars and the background
+  are added at the very end, so the slow steps (clean-up, AI, 60 fps) don't spend time on them.
+- **Picture shape:** As recorded, **Stretch to 16:9** (a 16:9 camera recorded as 4:3 looks thin; round
+  gates look oval) or **Squeeze to 4:3**.
+- **Turn** 0° / 90° / 180° / 270°.
+
+**Output:** the size by its **short side** (720p / 1080p / **1440p** / 4K, each shown with its real width x
+height: 1080p is 1920x1080, or 1080x1920 for vertical video; 1440p is recommended because video sites
+encode 1440p uploads with more bitrate, even for analog footage), and the codec (Auto, HEVC, H.264, AV1). Encoding uses NVIDIA NVENC, AMD AMF
 or Intel QSV when available, with CPU fallbacks.
 
 **Speed** (no effect on quality): **work on several steps at once** (frames are prepared, AI-processed
@@ -345,6 +379,7 @@ Long HD-mode files are analysed in parallel chunks, which gives exactly the same
 | Static not cut / weak signal cut | Adjust **Static = snow covers at least**, or switch individual rows with a double-click. |
 | Detection looks wrong on your footage | After Analyse, **Help > Save diagnostics...** saves one zip (usually 10-25 MB) with the detector's measurements for every frame and original frames from around each start and stop of the signal, no full videos. Share it to get the detector tuned to your receiver. |
 | AI upscaling / 60 fps fails | Update the graphics card driver (Vulkan is needed). Turning off **Denoise on the graphics card** frees memory for the AI. The Quick preset and No upscaling need no AI add-on. |
+| Picture squashed, stretched or sideways | The preview follows the file's own flags. If the camera and recorder were set to different shapes, use **Picture shape** (Enhance, GIF / clip) or the MKV **Show as** option; **Turn** fixes sideways clips. |
 | Clean-up model is very slow | It's running on the processor: the Enhance window says where models run. Update the graphics card driver (DirectX 12 is needed). |
 | Model or add-on download fails | Check the internet connection; they come from this project's GitHub releases. |
 | No chapters after uploading | Paste the chapter list (Edit > Chapters... > **Copy chapter list**, or `..._chapters.txt`) into the video's description. |
@@ -359,11 +394,12 @@ Long HD-mode files are analysed in parallel chunks, which gives exactly the same
 - `python tests/smoke_test.py` runs the end-to-end self-test. It builds a fake DVR session with
   static, flights, dropouts, STATS screens and a broken frame, then checks detection, chunked analysis,
   byte-identical export, editing, chapters, diagnostics, broken-frame replacement, the ONNX model path
-  (with `pip install onnx`), No upscaling, comparison tiles and the enhance export.
+  (with `pip install onnx`), No upscaling, comparison tiles, the enhance export, and picture shapes
+  (vertical, rotation flags, non-square pixels, crop / bars / blurred background, mixed sizes, MKV flags).
 
 Every push to `main` builds and tests everything on GitHub Actions (download the builds from the run's
 **Artifacts**). To publish a version, create a release whose tag matches `APP_VERSION` in
-`dvr_core.py` (for example `v1.7.0`); the build attaches the downloads and the models to it.
+`dvr_core.py` (for example `v1.8.0`); the build attaches the downloads and the models to it.
 
 | File | Contents |
 |---|---|
@@ -372,6 +408,7 @@ Every push to `main` builds and tests everything on GitHub Actions (download the
 | `player.py` | The preview player |
 | `chapters_ui.py` | The Chapters window |
 | `clip.py`, `clip_ui.py` | GIF / animated WebP / MP4 clip export and its window |
+| `frame.py`, `frame_ui.py` | Output shape and size (crop, bars, blurred background, picture-shape fix, turn) and the "Frame and size" section shared by both export windows |
 | `enhance.py` | Enhance video pipeline: repair stage, clean-up models, AI upscaling, 60 fps, GPU encoding, parallel stages, speed estimates, comparison tiles |
 | `enhance_ui.py` | The Enhance video window and the Compare window |
 | `repair.py` | Broken-frame replacement and line repair |

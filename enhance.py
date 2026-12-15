@@ -38,6 +38,7 @@ from dataclasses import dataclass, fields
 import numpy as np
 
 import dvr_core as dc
+import frame as fr
 import models as mdl
 import repair
 
@@ -74,7 +75,13 @@ class EnhanceSettings:
     fps_detail: str = "std"      # std | hd (RIFE high-resolution mode, slower)
     fps_model: str = "new"       # new (RIFE 4.26, better on fast motion) | classic (RIFE 4.6)
     chapters_txt: bool = True    # save the chapter list as <video>_chapters.txt next to exports
-    height: int = 1440           # output height; video sites encode 1440p uploads with more bitrate
+    height: int = 1440           # output size by its short side (1080 = 1920x1080, or 1080x1920 vertical)
+    shape: str = "orig"          # output shape: orig | 16:9 | 9:16 | 1:1 | 4:5 | 4:3 (frame.SHAPES)
+    fill: str = "crop"           # when the shape changes: crop | bars | blur
+    crop_x: float = 0.5          # crop position (0 = left / top, 1 = right / bottom)
+    crop_y: float = 0.5
+    fix: str = "auto"            # picture shape: auto | 169 (stretch to 16:9) | 43 (squeeze to 4:3)
+    rot: int = 0                 # turn the picture: 0 | 90 | 180 | 270 degrees clockwise
     codec: str = "auto"          # auto | hevc | h264 | av1
     quality: int = 19            # constant quality (lower = better, bigger)
     overlap: bool = True         # prepare, AI-upscale and encode at the same time
@@ -384,23 +391,36 @@ def check_ready(es: EnhanceSettings) -> None:
 # ---------------------------------------------------------------------------
 # Sizes and filters
 # ---------------------------------------------------------------------------
-def output_size(s: dc.Session, height: int) -> tuple[int, int]:
-    c = s.clips[0]
-    sw, sh = (c.width or 640), (c.height or 480)
-    return int(round(height * sw / sh / 2)) * 2, int(height)
+def frame_of(es: EnhanceSettings) -> fr.FrameSettings:
+    return fr.FrameSettings(es.shape, es.fill, es.crop_x, es.crop_y, es.fix, es.rot).clean()
+
+
+def src_size(s: dc.Session, es: EnhanceSettings) -> tuple[int, int]:
+    """The exported picture (shape fixed, turned, cropped) at the recording's own resolution."""
+    return fr.content_size(s, frame_of(es))
+
+
+def frame_dims(s: dc.Session, es: EnhanceSettings) -> tuple[int, int]:
+    """Size of the exported video: the chosen size by its short side, or the recording's own with
+    'No upscaling'."""
+    fs = frame_of(es)
+    return fr.frame_size(s, fs) if es.keep_size else fr.frame_size(s, fs, short=es.height)
 
 
 def out_dims(s: dc.Session, es: EnhanceSettings) -> tuple[int, int]:
-    """Size of the exported video: the recording's own size with 'No upscaling', else the chosen height."""
-    if es.keep_size:
-        c = s.clips[0]
-        w, h = (c.width or 640), (c.height or 480)
-        return w - w % 2, h - h % 2
-    return output_size(s, es.height)
+    """Size of the picture in the exported video (the whole frame, except with the Fit shapes,
+    where bars or a blurred background are added around it at the very end)."""
+    return fr.content_in_frame(s, frame_of(es), *frame_dims(s, es))
 
 
 def ai_out_height(es: EnhanceSettings) -> int:
+    """Short side of the AI's output frame."""
     return es.height if es.ai_res == "full" else min(es.height, 1080)
+
+
+def _eqh(w: int, h: int) -> float:
+    """Height of the 16:9 picture with as many pixels (speeds are measured per 16:9 height)."""
+    return (w * h * 9 / 16) ** 0.5
 
 
 def work_size(s: dc.Session, es: EnhanceSettings) -> tuple[int, int]:
@@ -408,37 +428,40 @@ def work_size(s: dc.Session, es: EnhanceSettings) -> tuple[int, int]:
     ow, oh = out_dims(s, es)
     if uses_ai(es):                         # the AI upscales 4x (2x for some models)
         k = ai_scale(es)
-        ah = ai_out_height(es)
-        aw = int(round(ah * ow / oh / 2)) * 2
-        return int(round(aw / k / 2)) * 2, int(round(ah / k / 2)) * 2
-    c = s.clips[0]
-    w, h = (c.width or 640), (c.height or 480)
-    if h > oh:
+        f = min(1.0, ai_out_height(es) / max(1, min(frame_dims(s, es))))
+        return fr.even(ow * f / k), fr.even(oh * f / k)
+    w, h = src_size(s, es)
+    if w * h > ow * oh:
         return ow, oh
-    return w - w % 2, h - h % 2
+    return w, h
 
 
-CLEAN_MAX_H = 720       # the clean-up model works on the recording's own size, up to 720p
+CLEAN_MAX_H = 720       # the clean-up model works on the recording's own size, up to 720p (short side)
 
 
-def clean_size(s: dc.Session) -> tuple[int, int]:
-    c = s.clips[0]
-    w, h = (c.width or 640), (c.height or 480)
-    if h > CLEAN_MAX_H:
-        w, h = int(round(w * CLEAN_MAX_H / h / 2)) * 2, CLEAN_MAX_H
-    return w - w % 2, h - h % 2
+def clean_size(s: dc.Session, es: EnhanceSettings | None = None) -> tuple[int, int]:
+    w, h = src_size(s, es or EnhanceSettings())
+    if min(w, h) > CLEAN_MAX_H:
+        k = CLEAN_MAX_H / min(w, h)
+        w, h = fr.even(w * k), fr.even(h * k)
+    return w, h
 
 
 def stage_size(s: dc.Session, es: EnhanceSettings) -> tuple[int, int]:
     """Resolution the repair and clean-up step works at."""
-    return clean_size(s) if cleanups(es) else work_size(s, es)
+    return clean_size(s, es) if cleanups(es) else work_size(s, es)
+
+
+def geo(s: dc.Session, es: EnhanceSettings) -> list[str]:
+    return fr.geo_filters(s, frame_of(es))
 
 
 def pre_filters(s: dc.Session, es: EnhanceSettings, fps: float, gpu_dn: bool = False) -> list[str]:
     ww, wh = work_size(s, es)
     c = s.clips[0]
-    f = ["setpts=PTS-STARTPTS", f"fps={fps:.6f}"]     # constant frame rate from the first frame (DVRs skip frames)
-    if (ww, wh) != (c.width, c.height):
+    g = geo(s, es)
+    f = ["setpts=PTS-STARTPTS", f"fps={fps:.6f}"] + g  # constant frame rate from the first frame (DVRs skip frames)
+    if g or (ww, wh) != (c.width, c.height):
         f.append(f"scale={ww}:{wh}:flags=area")
     return f + clean_filters(es, gpu_dn)
 
@@ -469,7 +492,7 @@ def post_filters(s: dc.Session, es: EnhanceSettings) -> list[str]:
         f.append("cas=strength=0.35")
     elif es.sharpen >= 2:
         f.append("cas=strength=0.65")
-    return f
+    return f + fr.frame_filters(s, frame_of(es), *frame_dims(s, es))
 
 
 def prep_parts(es: EnhanceSettings) -> int:
@@ -534,11 +557,11 @@ def _keys(s: dc.Session, es: EnhanceSettings, enc: str) -> dict:
     gpu = uses_gpu_denoise(es)
     rife_h = ai_out_height(es) if uses_ai(es) else wh
     rep = f"{int(es.fix_broken)}{int(es.fix_lines)}{es.cleanup or '-'}"
-    oh = out_dims(s, es)[1]
+    oh = round(_eqh(*frame_dims(s, es)))
     return {
         "prep": f"prep|{es.speckle}|{es.denoise}|{gpu}|{prep_parts(es)}|{wh}|{rep}",
         "clean": f"clean|{es.cleanup}|{stage_size(s, es)[1]}",
-        "up": f"up|{es.ai_model}|{ai_out_height(es)}",
+        "up": f"up|{es.ai_model}|{round(_eqh(ww * ai_scale(es), wh * ai_scale(es))) if uses_ai(es) else 0}",
         "rife": f"rife|{es.fps_detail}|{rife_h}|{es.fps_model}",
         "enc": f"enc|{enc}|{oh}",
         "quick": f"quick|{es.speckle}|{es.denoise}|{gpu}|{quick_parts(es, enc)}|{oh}|{es.sharpen}|{enc}|{rep}",
@@ -562,7 +585,7 @@ def _defaults(s: dc.Session, es: EnhanceSettings) -> dict:
     prep_fps = 10200 / (cpu_cost * 60)
     sw, sh = stage_size(s, es)
     clean = sum(mdl.BY_ID[m].cost for m in cleanups(es)) * sw * sh / 1e6
-    ah = ai_out_height(es)
+    ah = _eqh(ww * ai_scale(es), wh * ai_scale(es)) if uses_ai(es) else wh
     um = mdl.BY_ID.get(es.ai_model)
     if um:
         up = um.cost * ww * wh / 1e6
@@ -570,7 +593,7 @@ def _defaults(s: dc.Session, es: EnhanceSettings) -> dict:
         up = (0.3235 if es.ai_model == "detailed" else 0.047) * (ah / 1440) ** 2
     rh = ah if uses_ai(es) else wh
     rife = 0.0333 * (rh / 1440) ** 2 * (1.7 if es.fps_detail == "hd" else 1.0)
-    oh = out_dims(s, es)[1]
+    oh = _eqh(*frame_dims(s, es))
     enc = 10200 / (2.0 * 60) / (oh / 1440) ** 2
     quick = max(0.35, cpu_cost * (2.5 if es.all_cores else 1.0) / 6 + 0.4 * (oh / 1440) ** 2)
     return {"prep": prep_fps, "clean": clean, "up": up, "rife": rife, "enc": enc, "quick": quick}
@@ -777,13 +800,15 @@ def _part_cmd(lst: str, a: float, length: float, n_parts: int, vf: list[str], gp
                   "-vf", ",".join(vf)]
 
 
-def _src_cmd(lst: str, a: float, length: float, n_parts: int, fps: float, size: tuple[int, int]) -> list[str]:
+def _src_cmd(lst: str, a: float, length: float, n_parts: int, fps: float, size: tuple[int, int],
+             geo_vf: list[str] = ()) -> list[str]:
     """Decode (part of) the export at a constant frame rate as raw RGB frames on stdout."""
     cmd = [dc.tool("ffmpeg"), "-y", "-v", "error", "-nostdin"]
     if n_parts > 1:
         cmd += ["-ss", f"{a:.4f}", "-t", f"{length:.4f}"]
     return cmd + ["-f", "concat", "-safe", "0", "-i", lst, "-map", "0:v:0", "-an", "-sn", "-dn",
-                  "-vf", f"setpts=PTS-STARTPTS,fps={fps:.6f},scale={size[0]}:{size[1]}:flags=area,format=rgb24",
+                  "-vf", ",".join(["setpts=PTS-STARTPTS", f"fps={fps:.6f}", *geo_vf,
+                                   f"scale={size[0]}:{size[1]}:flags=area", "format=rgb24"]),
                   "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
 
 
@@ -1003,7 +1028,7 @@ def enhance(s: dc.Session, out_path: str, es: EnhanceSettings, progress=None,
     out_fps = 60.0 if es.fps60 else src_fps
     enc = pick_encoder(es.codec)
     gpu_dn = uses_gpu_denoise(es)
-    ow, oh = out_dims(s, es)
+    ow, oh = frame_dims(s, es)
     t_start = time.time()
     tmp = dc._tmpdir_for(out_path)
     keys = _keys(s, es, enc)
@@ -1097,7 +1122,7 @@ def _quick(s, es, enc, lst, duration, src_fps, gpu_dn, out_path, tmp, progress, 
                 fracs[k] = min(1.0, i / expect)
                 if i % 10 == 0:
                     report()
-            _pump(_src_cmd(lst, a, length, len(parts), src_fps, size),
+            _pump(_src_cmd(lst, a, length, len(parts), src_fps, size, geo(s, es)),
                   _sink_cmd(size, src_fps, vf_b, gpu_dn) + tail, size, ctx.chain(k, a), cancel, tick)
             return out
         cmd = _part_cmd(lst, a, length, len(parts), vf, gpu_dn) + tail
@@ -1170,7 +1195,7 @@ def _ai_pipeline(s, es, enc, lst, duration, src_fps, out_fps, gpu_dn, out_path, 
         try:
             if ctx is not None:
                 expect = max(1.0, length * src_fps)
-                _pump(_src_cmd(lst, a, length, len(parts), src_fps, size),
+                _pump(_src_cmd(lst, a, length, len(parts), src_fps, size, geo(s, es)),
                       _sink_cmd(size, src_fps, vf_b, gpu_dn) + out, size, ctx.chain(k, a), cancel,
                       lambda i: pr.prep_frac.__setitem__(k, min(1.0, i / expect)))
             else:
@@ -1410,7 +1435,7 @@ def _drain(q: queue.Queue) -> None:
 
 def _check_space(tmp: str, s: dc.Session, es: EnhanceSettings, duration: float, fps: float) -> None:
     ww, wh = work_size(s, es)
-    ow, oh = out_dims(s, es)
+    ow, oh = frame_dims(s, es)
     frames = duration * fps
     need = frames * ww * wh * 0.3 + 3 * CHUNK_FRAMES * ow * oh * 0.4 * (3 if es.fps60 else 1) + 2e9
     free = shutil.disk_usage(tmp).free
@@ -1438,7 +1463,7 @@ def _render_frame(s: dc.Session, t: float, es: EnhanceSettings, work: str, cance
         ww, wh = work_size(s, es)
         vf_b = ([f"scale={ww}:{wh}:flags=area"] if size != (ww, wh) else []) + clean_filters(es, gpu_dn)
         ctx = _FrameCtx(es, src_fps, None, [mdl.load(m) for m in cleanups(es)])
-        _pump(_src_cmd(lst, 0, 0, 1, src_fps, size),
+        _pump(_src_cmd(lst, 0, 0, 1, src_fps, size, geo(s, es)),
               _sink_cmd(size, src_fps, vf_b, gpu_dn) + ["-q:v", "2", *dc.passthrough_args(), "-start_number",
                                                         "1", os.path.join(pre, "%08d.jpg")],
               size, ctx.chain(0, 0.0), cancel)
@@ -1464,10 +1489,17 @@ def _render_frame(s: dc.Session, t: float, es: EnhanceSettings, work: str, cance
     return after
 
 
-def _original_frame(s: dc.Session, t: float, size: tuple[int, int], path: str, cancel=None) -> str:
+def _original_frame(s: dc.Session, t: float, size: tuple[int, int], path: str, cancel=None,
+                    es: EnhanceSettings | None = None) -> str:
+    """The recording's frame at t, at `size`; with es, framed like that export (crop, bars...)."""
     c, ts = s.locate(float(t))
+    if es is None:
+        vf = [dc.SQUARE_PIXELS, f"scale={size[0]}:{size[1]}:flags=bicubic"]
+    else:
+        ow, oh = out_dims(s, es)
+        vf = geo(s, es) + [f"scale={ow}:{oh}:flags=bicubic"] + fr.frame_filters(s, frame_of(es), *frame_dims(s, es))
     _run([dc.tool("ffmpeg"), "-y", "-v", "error", "-nostdin", "-ss", f"{max(0.0, ts):.4f}", "-i", c.path,
-          "-frames:v", "1", "-vf", f"scale={size[0]}:{size[1]}:flags=bicubic", path], cancel, "Original frame")
+          "-frames:v", "1", "-vf", ",".join(vf), path], cancel, "Original frame")
     return path
 
 
@@ -1479,8 +1511,8 @@ def compare_frame(s: dc.Session, t: float, es: EnhanceSettings, cancel=None) -> 
     shutil.rmtree(work, ignore_errors=True)
     try:
         after = _render_frame(s, t, es, work, cancel)
-        ow, oh = out_dims(s, es)
-        before = _original_frame(s, t, (ow, oh), os.path.join(work, "before.png"), cancel)
+        ow, oh = frame_dims(s, es)
+        before = _original_frame(s, t, (ow, oh), os.path.join(work, "before.png"), cancel, es)
         cw, ch = min(640, ow), min(360, oh)
         graph = (f"[0:v]split[b0][b1];[1:v]split[a0][a1];"
                  f"[b0]scale=640:-2[bf];[a0]scale=640:-2[af];"
@@ -1507,9 +1539,7 @@ def compare_tile(s: dc.Session, t: float, es: EnhanceSettings | None, cancel=Non
     os.makedirs(work)
     try:
         if es is None:
-            c = s.clips[0]
-            src = _original_frame(s, t, ((c.width or 640) // 2 * 2, (c.height or 480) // 2 * 2),
-                                  os.path.join(work, "orig.png"), cancel)
+            src = _original_frame(s, t, s.display_size, os.path.join(work, "orig.png"), cancel)
         else:
             check_ready(dataclasses.replace(es, fps60=False))
             src = _render_frame(s, t, es, work, cancel)

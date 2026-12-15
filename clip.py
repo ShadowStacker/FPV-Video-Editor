@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, fields
 import numpy as np
 
 import dvr_core as dc
+import frame as fr
 
 FORMATS = {"gif": ".gif", "webp": ".webp", "mp4": ".mp4"}
 APP_DATA = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share"),
@@ -26,11 +27,17 @@ APP_DATA = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/
 @dataclass
 class ClipSettings:
     fmt: str = "gif"          # gif | webp | mp4
-    width: int = 640          # 0 = original size
+    width: int = 640          # longest side in pixels (0 = original size); vertical clips stay small too
     fps: float = 15.0         # 0 = original frame rate
     loop: bool = True         # play forever (GIF / WebP)
     grain: bool = False       # light grain reduction (much smaller files)
     squeeze: int = 30         # GIF only, gifsicle: 0 = lossless optimising, 30 = looks the same, 80 = smallest
+    shape: str = "orig"       # output shape and framing, as in Enhance video (frame.FrameSettings)
+    fill: str = "crop"
+    crop_x: float = 0.5
+    crop_y: float = 0.5
+    fix: str = "auto"
+    rot: int = 0
 
 
 SQUEEZE = {30: "Smaller - looks the same (recommended)", 80: "Smallest - faint streaks in the grain",
@@ -105,8 +112,11 @@ def load_settings() -> ClipSettings:
         with open(_file(), encoding="utf-8") as fh:
             d = json.load(fh)
         for f in fields(cs):
-            if f.name in d and isinstance(d[f.name], type(getattr(cs, f.name))):
-                setattr(cs, f.name, d[f.name])
+            v = d.get(f.name)
+            if isinstance(getattr(cs, f.name), float) and isinstance(v, int) and not isinstance(v, bool):
+                v = float(v)
+            if v is not None and isinstance(v, type(getattr(cs, f.name))):
+                setattr(cs, f.name, v)
     except Exception:
         pass
     if cs.fmt not in FORMATS:
@@ -127,13 +137,17 @@ def source_fps(s: dc.Session) -> float:
     return float(np.median([c.fps for c in s.clips])) if s.clips else 30.0
 
 
+def frame_of(cs: ClipSettings) -> fr.FrameSettings:
+    return fr.FrameSettings(cs.shape, cs.fill, cs.crop_x, cs.crop_y, cs.fix, cs.rot).clean()
+
+
 def out_size(s: dc.Session, cs: ClipSettings) -> tuple[int, int]:
-    c = s.clips[0]
-    w, h = (c.width or 640), (c.height or 480)
-    if cs.width and cs.width < w:
-        h = int(round(h * cs.width / w / 2)) * 2
-        w = cs.width
-    return w - w % 2, h - h % 2
+    """Size of the clip: the recording's own, or smaller so its longest side is cs.width."""
+    fs = frame_of(cs)
+    w, h = fr.frame_size(s, fs)
+    if cs.width and max(w, h) > cs.width:
+        w, h = fr.frame_size(s, fs, long=cs.width)
+    return w, h
 
 
 def kept_range(s: dc.Session, t0: float, t1: float) -> np.ndarray:
@@ -149,23 +163,31 @@ def clip_length(s: dc.Session, t0: float, t1: float) -> float:
 def _filters(s: dc.Session, cs: ClipSettings) -> str:
     fps = cs.fps or source_fps(s)
     w, h = out_size(s, cs)
+    fs = frame_of(cs)
+    cw, ch = fr.content_in_frame(s, fs, w, h)
     c = s.clips[0]
-    f = ["setpts=PTS-STARTPTS", f"fps={fps:.4f}"]
-    if (w, h) != ((c.width or w), (c.height or h)):
-        f.append(f"scale={w}:{h}:flags=lanczos")
+    g = fr.geo_filters(s, fs)
+    f = ["setpts=PTS-STARTPTS", f"fps={fps:.4f}"] + g
+    if g or (cw, ch) != ((c.width or cw), (c.height or ch)):
+        f.append(f"scale={cw}:{ch}:flags=lanczos")
     if cs.grain:   # after resizing (cheaper): smooth the grain so less changes from frame to frame
         f += ["nlmeans=s=3:p=5:r=7", "atadenoise=p=5:s=7:0a=0.05:0b=0.12"]
-    return ",".join(f)
+    return ",".join(f + fr.frame_filters(s, fs, w, h))
 
 
 def _cmd(s: dc.Session, lst: str, cs: ClipSettings, out: str, start: float | None = None,
-         length: float | None = None) -> list[str]:
+         length: float | None = None, out_seek: bool = False) -> list[str]:
     cmd = [dc.tool("ffmpeg"), "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", "-nostats"]
+    seek = []
     if start is not None:
-        cmd += ["-ss", f"{start:.3f}"]
+        seek += ["-ss", f"{start:.3f}"]
     if length is not None:
-        cmd += ["-t", f"{length:.3f}"]
+        seek += ["-t", f"{length:.3f}"]
+    if not out_seek:              # fast: seek in the input
+        cmd += seek
     cmd += ["-f", "concat", "-safe", "0", "-i", lst]
+    if out_seek:                  # decode from the start (files with very few keyframes)
+        cmd += seek
     vf = _filters(s, cs)
     if cs.fmt == "gif":
         # two passes in one: the best 256-colour palette for this clip, then the clip in it
@@ -227,8 +249,16 @@ def estimate(s: dc.Session, t0: float, t1: float, cs: ClipSettings, cancel=None)
         sample = min(1.5, dur)
         start = max(0.0, dur / 2 - sample / 2)
         out = os.path.join(work, "sample" + FORMATS[cs.fmt])
-        dc._run_ffmpeg_progress(_cmd(s, lst, cs, out, start, sample), sample, None, cancel, "")
-        if not os.path.exists(out):
+        try:
+            dc._run_ffmpeg_progress(_cmd(s, lst, cs, out, start, sample), sample, None, cancel, "")
+            ok = os.path.exists(out) and os.path.getsize(out) > 4096
+        except RuntimeError:
+            if cancel is not None and cancel.is_set():
+                raise
+            ok = False
+        if not ok:      # nothing came out: seeking failed (a file with very few keyframes)
+            dc._run_ffmpeg_progress(_cmd(s, lst, cs, out, start, sample, out_seek=True), sample, None, cancel, "")
+        if not os.path.exists(out) or os.path.getsize(out) == 0:
             return None
         if cs.fmt == "gif":
             _squeeze(out, cs.squeeze, cancel)

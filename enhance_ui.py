@@ -15,11 +15,13 @@ from PIL import Image, ImageTk
 
 import dvr_core as dc
 import enhance as en
+import frame as fr
+import frame_ui
 import models as mdl
 
 DENOISE = ["Off", "Light", "Medium", "Strong"]
 SHARPEN = ["Off", "Light", "Medium"]
-SIZES = {1080: "1080p", 1440: "1440p - recommended for uploading", 2160: "2160p (4K) - slow"}
+SIZES = {720: "720p", 1080: "1080p", 1440: "1440p - recommended for uploading", 2160: "2160p (4K) - slow"}
 CODECS = {"auto": "Auto (best available)", "hevc": "HEVC / H.265", "h264": "H.264 (most compatible)",
           "av1": "AV1 (smallest files)"}
 # every way to size the picture, in the order shown
@@ -133,7 +135,21 @@ TIPS = {
                     "While the AI programs are working, fewer denoise parts run at once so the card doesn't run "
                     "out of memory.",
                     "Same filter, very similar result", "Around 10x faster for Medium and Strong", "On"),
-    "size": ("Size", "Output resolution (not used with No upscaling).",
+    "shape": ("Shape", "The shape of the exported video. Original keeps the recording's shape. 9:16 is "
+              "vertical (phones), 1:1 square, 4:5 tall. When it differs from the recording's shape, choose how "
+              "to fill it below.", None, None, "Original, or 9:16 for vertical clips"),
+    "fill": ("Fill", "Crop to fill: keeps the part inside the yellow box (drag it on the picture). Fit, black "
+             "bars: the whole picture with bars around it. Fit, blurred background: the whole picture over a "
+             "blurred, darkened copy of itself. The bars and the background are added at the very end, so the "
+             "slow steps don't spend time on them.", None, None, "Crop to fill for action, blurred background "
+             "to keep the whole view"),
+    "fix": ("Picture shape", "For a picture that looks squashed or stretched (round gates look oval). That "
+            "happens when the camera and the recorder are set to different shapes: a 16:9 camera recorded as "
+            "4:3 looks thin; Stretch to 16:9 fixes it. Files flagged as widescreen are already shown right.",
+            None, None, "As recorded, unless gates look oval"),
+    "rot": ("Turn", "Turns the picture clockwise, for clips recorded sideways or upside down.", None, None, "0°"),
+    "size": ("Size", "Output resolution by the short side, so 1080p is 1920x1080, or 1080x1920 for a vertical "
+             "video (not used with No upscaling).",
              "1440p looks clearly better than 1080p after uploading, because video sites encode 1440p uploads "
              "with a better codec and more bitrate, even for analog footage. 4K is only marginally better.",
              "4K takes about twice as long as 1440p", "1440p"),
@@ -431,7 +447,7 @@ class EnhanceDialog(tk.Toplevel):
         of = self._group(right, "Output", pady=(8, 0))
         self.v_size = tk.StringVar()
         self.v_codec = tk.StringVar()
-        _, self.cb_size = self._row(of, 0, "Size", "size", self._combo(list(SIZES.values()), self.v_size, 30))
+        _, self.cb_size = self._row(of, 0, "Size", "size", self._combo(list(SIZES.values()), self.v_size, 44))
         self.lbl_orig = tk.Label(of, text=f"Original size: {orig}", bg="#fff4d6", fg="#3b2e00", padx=6,
                                  highlightthickness=1, highlightbackground="#e6c36a")
         self._row(of, 1, "Video codec", "codec", self._combo(list(CODECS.values()), self.v_codec, 30))
@@ -447,6 +463,10 @@ class EnhanceDialog(tk.Toplevel):
         self._check(sf, 2, "Denoise on the graphics card", self.v_gpudn, "gpu_denoise")
         self.lbl_gpudn = ttk.Label(sf, text="", foreground="#666666")
         self.lbl_gpudn.grid(row=3, column=0, columnspan=3, sticky="w", padx=(22, 0))
+
+        # ---- shape of the output (shared with Export GIF / clip)
+        self.frame_panel = frame_ui.FramePanel(top, self.app, self.es, self._changed, help_attach=self.help.attach)
+        self.frame_panel.pack(fill="x", **pad)
 
         # ---- estimate
         ef = ttk.LabelFrame(top, text="Estimated time", padding=(10, 4))
@@ -547,7 +567,7 @@ class EnhanceDialog(tk.Toplevel):
         self.v_overlap.set(es.overlap)
         self.v_cores.set(es.all_cores)
         self.v_gpudn.set(es.gpu_denoise)
-        self.v_size.set(SIZES.get(es.height, SIZES[1440]))
+        self._refresh_sizes()
         self.v_codec.set(CODECS.get(es.codec, CODECS["auto"]))
 
     def _read(self):
@@ -570,14 +590,36 @@ class EnhanceDialog(tk.Toplevel):
         es.overlap = bool(self.v_overlap.get())
         es.all_cores = bool(self.v_cores.get())
         es.gpu_denoise = bool(self.v_gpudn.get())
-        es.height = next((k for k, v in SIZES.items() if v == self.v_size.get()), 1440)
+        es.height = self.size_map.get(self.v_size.get(), es.height if es.height in SIZES else 1440)
         es.codec = next((k for k, v in CODECS.items() if v == self.v_codec.get()), "auto")
+
+    def _refresh_sizes(self):
+        """Size choices with the real width x height for the chosen shape."""
+        s, es = self.app.session, self.es
+        if s is None:
+            return
+        fs = en.frame_of(es)
+        self.size_map = {}
+        for h, txt in SIZES.items():
+            w_, h_ = fr.frame_size(s, fs, short=h)
+            self.size_map[f"{txt.split(' - ')[0]} - {w_}x{h_}" + (f" - {txt.split(' - ', 1)[1]}" if " - " in txt
+                                                                     else "")] = h
+        self.cb_size.configure(values=list(self.size_map))
+        cur = es.height if es.height in SIZES else 1440
+        self.v_size.set(next(k for k, v in self.size_map.items() if v == cur))
+        ow, oh = fr.frame_size(s, fs)
+        orig = f"{ow}x{oh}"
+        self.up_notes["none"].configure(text=orig)
+        self.lbl_orig.configure(text=f"Original size: {orig}")
+        fw, fh = en.frame_dims(s, es)
+        self.frame_panel.describe(fw, fh)
 
     def apply(self, es: en.EnhanceSettings):
         """Use these settings (from a comparison tile)."""
         self.es.__dict__.update(dataclasses.asdict(es))
         self._loading = True
         self._load()
+        self.frame_panel.load()
         self._loading = False
         self._changed()
 
@@ -605,6 +647,7 @@ class EnhanceDialog(tk.Toplevel):
         self.cb_aires.configure(state="readonly" if ai else "disabled")
         self.cb_fpsdetail.configure(state="readonly" if es.fps60 else "disabled")
         self.cb_fpsmodel.configure(state="readonly" if es.fps60 else "disabled")
+        self._refresh_sizes()
         if es.keep_size:
             self.cb_size.grid_remove()
             self.lbl_orig.grid(row=0, column=1, sticky="w", pady=2)
@@ -660,7 +703,7 @@ class EnhanceDialog(tk.Toplevel):
             steps.append("standard resize")
         else:
             steps.append(UPSCALERS.get(es.ai_model, es.ai_model).split(" (")[0].split(" - ")[0] + " AI")
-        ow, oh = en.out_dims(s, es)
+        ow, oh = en.frame_dims(s, es)
         self.lbl_quality.configure(text=f"Steps: {' → '.join(steps)}   ·   motion: "
                                         f"{'smooth 60 fps' if es.fps60 else 'original frame rate'}   ·   "
                                         f"output: {ow}x{oh}")

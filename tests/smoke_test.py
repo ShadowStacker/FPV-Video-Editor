@@ -556,6 +556,57 @@ def main() -> int:
             en.CHUNK_FRAMES = old_chunk
             del os.environ["FPV_AI_DIR"]
 
+        # ---- picture shapes: vertical, rotation flag, non-square pixels, mixed sizes ------------------
+        print("Picture shapes...")
+        import clip
+        vert, wide, land, rot = (os.path.join(d, n) for n in ("vert.avi", "wide.avi", "land.mkv", "rot.mkv"))
+        ff("-f", "lavfi", "-i", "testsrc2=s=360x640:r=30:d=3", "-c:v", "mjpeg", "-q:v", "5", vert)
+        ff("-f", "lavfi", "-i", "testsrc2=s=720x480:r=30:d=3", "-vf", "setsar=32/27", "-c:v", "mjpeg", "-q:v", "5",
+           wide)
+        ff("-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=3", "-c:v", "mjpeg", "-q:v", "5", land)
+        ff("-display_rotation", "90", "-i", land, "-c", "copy", rot)
+        sv, sw, sr = (dc.analyze_files([f]) for f in (vert, wide, rot))
+        check(sv.display_size == (360, 640) and sw.display_size == (854, 480) and sr.display_size == (360, 640)
+              and sr.clips[0].rotation % 180 == 90,
+              f"shown sizes: vertical {sv.display_size}, widescreen-flagged 720x480 {sw.display_size}, "
+              f"rotation flag {sr.display_size}")
+        from PIL import Image
+        g1 = Image.open(io.BytesIO(dc.grab_frame_png(sw, 1.0, 320))).size
+        g2 = Image.open(io.BytesIO(dc.grab_frame_png(sr, 1.0, 180))).size
+        check(g1 == (320, 180) and g2 == (180, 320), f"preview frames in the right shape: {g1}, {g2}")
+        for sess, kw, want in ((sw, dict(shape="9:16"), (480, 854)), (sv, {}, (480, 854)),
+                               (sr, dict(shape="1:1", fill="blur"), (480, 480)),
+                               (sw, dict(shape="4:5", fill="bars", rot=90), (480, 600)),
+                               (sw, dict(fix="43"), (640, 480))):
+            es = en.EnhanceSettings()
+            en.apply_preset(es, "quick")
+            es.height, es.fix_broken, es.fix_lines = 480, False, False
+            for k, v in kw.items():
+                setattr(es, k, v)
+            r = en.enhance(sess, os.path.join(d, "shape.mp4"), es, t_range=(0.5, 2.0))
+            p = probe(r["path"])
+            check((p["w"], p["h"]) == want == r["size"],
+                  f"Enhance {os.path.basename(sess.clips[0].path)} {kw or 'as it is'}: {p['w']}x{p['h']}")
+        for sess, cs, want in ((sv, clip.ClipSettings("gif", 320, 10.0, True, False), (180, 320)),
+                               (sw, clip.ClipSettings("webp", 320, 10.0, True, False, shape="1:1", fill="bars"),
+                                (320, 320))):
+            r = clip.export(sess, os.path.join(d, "shape." + cs.fmt), 0.5, 2.0, cs)
+            p = probe(r["path"])
+            check((p["w"], p["h"]) == want == r["dims"], f"{cs.fmt} by the longest side / square: {p['w']}x{p['h']}")
+        mk = os.path.join(d, "flags.mkv")
+        dc.export_video(sw, mk, shape="43", rotate=90, chapters=False)
+        c = dc.probe_clip(mk)
+        check(c.display_size == (480, 640) and packet_hashes(mk) == packet_hashes(wide),
+              f"lossless MKV with shape and turn flags: shown {c.display_size}, pixels untouched")
+        sm = dc.analyze_files([vert, wide])
+        es = en.EnhanceSettings()
+        en.apply_preset(es, "quick")
+        es.height, es.fix_broken, es.fix_lines = 480, False, False
+        r = en.enhance(sm, os.path.join(d, "mixed.mp4"), es)
+        p = probe(r["path"])
+        check(bool(sm.shapes()) and (p["w"], p["h"]) == (480, 854) and abs(p["dur"] - sm.kept_duration()) < 0.2,
+              f"files of different sizes fitted into one frame: {p['w']}x{p['h']}, {p['dur']:.2f}s")
+
     print()
     if FAILURES:
         print(f"{len(FAILURES)} CHECK(S) FAILED")

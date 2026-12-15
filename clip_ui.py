@@ -1,6 +1,7 @@
 """FPV DVR Stitcher - the "Export GIF / clip" window."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import queue
 import threading
@@ -10,6 +11,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import clip
 import dvr_core as dc
+import frame_ui
 
 FORMAT_LABELS = {
     "gif": "GIF - plays everywhere; big files, 256 colours",
@@ -38,8 +40,6 @@ class ClipDialog(tk.Toplevel):
         self._est_job = None
         self._est_gen = 0
         self.protocol("WM_DELETE_WINDOW", self.close)
-        c = s.clips[0]
-        self.src_w, self.src_h = (c.width or 640), (c.height or 480)
 
         f = ttk.Frame(self, padding=12)
         f.pack(fill="both", expand=True)
@@ -81,17 +81,18 @@ class ClipDialog(tk.Toplevel):
         self.lbl_len.grid(row=r, column=1, columnspan=3, sticky="w", pady=(2, 0))
 
         r += 1
+        self.frame_panel = frame_ui.FramePanel(f, app, self.cs, self._changed, title="Frame")
+        self.frame_panel.grid(row=r, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        r += 1
         ttk.Separator(f).grid(row=r, column=0, columnspan=4, sticky="ew", pady=8)
         r += 1
-        self.sizes = {f"Original ({self.src_w}x{self.src_h})": 0}
-        for w in (960, 640, 480, 320):
-            if w < self.src_w:
-                self.sizes[f"{w} wide"] = w
-        self.v_size = tk.StringVar(value=self._size_label(self.cs.width))
+        self.sizes: dict[str, int] = {}
+        self.v_size = tk.StringVar()
         ttk.Label(f, text="Size").grid(row=r, column=0, sticky="w")
-        cb = ttk.Combobox(f, values=list(self.sizes), textvariable=self.v_size, state="readonly", width=22)
+        self.cb_size = cb = ttk.Combobox(f, values=[], textvariable=self.v_size, state="readonly", width=30)
         cb.grid(row=r, column=1, columnspan=3, sticky="w")
         cb.bind("<<ComboboxSelected>>", lambda e: self._changed())
+        self._refresh_sizes(self.cs.width)
         r += 1
         fps0 = clip.source_fps(self.s)
         self.fpss = {f"Original ({fps0:.0f} fps)": 0.0, **{k: v for k, v in FPS_CHOICES.items() if v}}
@@ -147,6 +148,20 @@ class ClipDialog(tk.Toplevel):
     def _size_label(self, w: int) -> str:
         return next((k for k, v in self.sizes.items() if v == w), next(iter(self.sizes)))
 
+    def _refresh_sizes(self, want: int):
+        """Size choices by the longest side, with the real width x height for the chosen frame."""
+        cs = dataclasses.replace(self.cs, width=0)
+        w0, h0 = clip.out_size(self.s, cs)
+        self.sizes = {f"Original ({w0}x{h0})": 0}
+        for L in (960, 640, 480, 320):
+            if L < max(w0, h0):
+                w, h = clip.out_size(self.s, dataclasses.replace(cs, width=L))
+                self.sizes[f"{w}x{h}  ({L} px longest side)"] = L
+        self.cb_size.configure(values=list(self.sizes))
+        if want not in self.sizes.values():    # the nearest that exists (or the original)
+            want = max((v for v in self.sizes.values() if v and v <= (want or 10 ** 6)), default=0)
+        self.v_size.set(self._size_label(want))
+
     def _fps_label(self, fps: float) -> str:
         return next((k for k, v in self.fpss.items() if v == fps), next(iter(self.fpss)))
 
@@ -183,7 +198,7 @@ class ClipDialog(tk.Toplevel):
     def _read(self) -> clip.ClipSettings:
         cs = self.cs
         cs.fmt = self.v_fmt.get()
-        cs.width = self.sizes.get(self.v_size.get(), 0)
+        cs.width = self.sizes.get(self.v_size.get(), cs.width)
         cs.fps = self.fpss.get(self.v_fps.get(), 0.0)
         cs.loop = bool(self.v_loop.get())
         cs.grain = bool(self.v_grain.get())
@@ -192,11 +207,13 @@ class ClipDialog(tk.Toplevel):
 
     def _fmt_changed(self):
         d = clip.DEFAULTS[self.v_fmt.get()]     # sensible size / frame rate for each format
-        self.v_size.set(self._size_label(d["width"]))
+        self._refresh_sizes(d["width"])
         self.v_fps.set(self._fps_label(d["fps"]))
         self._changed()
 
     def _changed(self):
+        cs = self._read()
+        self._refresh_sizes(cs.width)            # the frame's shape changes the sizes
         cs = self._read()
         clip.save_settings(cs)
         self.cb_loop.configure(state="disabled" if cs.fmt == "mp4" else "normal")
@@ -209,6 +226,7 @@ class ClipDialog(tk.Toplevel):
             return
         length = clip.clip_length(self.s, *rng)
         w, h = clip.out_size(self.s, cs)
+        self.frame_panel.describe(w, h)
         self.lbl_len.configure(text=f"{length:.1f} s in the clip" + (" (cut parts skipped)" if
                                                                      length < rng[1] - rng[0] - 0.05 else ""))
         self.btn_go.configure(state="disabled" if (length <= 0 or self.busy) else "normal")
@@ -228,7 +246,7 @@ class ClipDialog(tk.Toplevel):
         self.est_cancel = threading.Event()
         self._est_gen += 1
         gen, cancel = self._est_gen, self.est_cancel
-        settings = clip.ClipSettings(cs.fmt, cs.width, cs.fps, cs.loop, cs.grain, cs.squeeze)
+        settings = dataclasses.replace(cs)
 
         def work():
             try:
@@ -260,7 +278,7 @@ class ClipDialog(tk.Toplevel):
         self.cancel.clear()
         self.btn_go.configure(state="disabled")
         self.btn_cancel.configure(state="normal")
-        settings = clip.ClipSettings(cs.fmt, cs.width, cs.fps, cs.loop, cs.grain, cs.squeeze)
+        settings = dataclasses.replace(cs)
 
         def work():
             try:

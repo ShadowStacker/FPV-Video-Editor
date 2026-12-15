@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 APP_NAME = "FPV DVR Stitcher"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 
 # ---------------------------------------------------------------------------
 # Detection tuning.  Measured on real analog DVR footage (pure snow vs weak
@@ -167,6 +167,8 @@ class Clip:
     width: int = 0
     height: int = 0
     fps: float = 0.0
+    sar: float = 1.0                # pixel shape (sample aspect ratio): 1 = square pixels
+    rotation: int = 0               # rotation flag, degrees counter-clockwise (phones record sideways + a flag)
     pts: np.ndarray = None          # presentation time of every decoded frame (s)
     key_pts: np.ndarray = None      # keyframe times (s)
     intra_only: bool = True
@@ -181,6 +183,15 @@ class Clip:
     @property
     def nframes(self) -> int:
         return 0 if self.pts is None else len(self.pts)
+
+    @property
+    def display_size(self) -> tuple[int, int]:
+        """Size the picture is meant to be shown at: pixel shape and rotation flag applied (even)."""
+        w, h = (self.width or 640), (self.height or 480)
+        w = w * (self.sar if 0.2 < self.sar < 5 else 1.0)
+        if self.rotation % 180:
+            w, h = h, w
+        return max(2, int(round(w / 2)) * 2), max(2, int(round(h / 2)) * 2)
 
     @property
     def frame_dur(self) -> float:
@@ -277,6 +288,17 @@ class Session:
         fi = self.frame_idx[g]
         return c, float(c.pts[fi] + (t - self.t[g]))
 
+    @property
+    def display_size(self) -> tuple[int, int]:
+        """Shown size of the recording (the first clip's: pixel shape and rotation applied)."""
+        return self.clips[0].display_size if self.clips else (640, 480)
+
+    def shapes(self) -> list[tuple[str, tuple[int, int]]]:
+        """(file name, shown size) of every clip whose size differs from the first one."""
+        d0 = self.display_size
+        return [(os.path.basename(c.path), c.display_size) for c in self.clips[1:]
+                if c.display_size != d0 or (c.width, c.height) != (self.clips[0].width, self.clips[0].height)]
+
     def keep_mask(self) -> np.ndarray:
         keep = np.zeros(self.n, bool)
         pad = self.settings.pad
@@ -363,7 +385,8 @@ class Session:
 def probe_clip(path: str) -> Clip:
     c = Clip(path=path)
     out = run_text([tool("ffprobe"), "-v", "error", "-select_streams", "v:0",
-                    "-show_entries", "stream=codec_name,width,height,avg_frame_rate,r_frame_rate",
+                    "-show_entries", "stream=codec_name,width,height,avg_frame_rate,r_frame_rate,"
+                    "sample_aspect_ratio:stream_side_data=rotation:stream_tags=rotate",
                     "-of", "default=nw=1", path])
     info = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
     if "codec_name" not in info:
@@ -371,6 +394,15 @@ def probe_clip(path: str) -> Clip:
     c.codec = info.get("codec_name", "")
     c.width = int(info.get("width", 0) or 0)
     c.height = int(info.get("height", 0) or 0)
+    try:
+        a, b = (int(x) for x in info.get("sample_aspect_ratio", "1:1").split(":"))
+        c.sar = a / b if a > 0 and b > 0 else 1.0
+    except ValueError:
+        c.sar = 1.0
+    try:
+        c.rotation = int(round(float(info.get("rotation") or info.get("TAG:rotate") or 0))) % 360
+    except ValueError:
+        c.rotation = 0
 
     def rate(s):
         try:
@@ -1282,20 +1314,29 @@ def _tmpdir_for(out_path: str) -> str:
     return d
 
 
+SHAPE_FLAGS = {"169": "16:9", "43": "4:3"}
+
+
 def _concat_copy(s: Session, pieces: list[Piece], out_path: str, tmpdir: str, progress=None,
-                 cancel=None, chapters: bool = False, label: str = "") -> float:
+                 cancel=None, chapters: bool = False, label: str = "", shape: str = "auto",
+                 rotate: int = 0) -> float:
     lst = os.path.join(tmpdir, "concat.txt")
     if progress:
         progress(0.0, "Preparing...")
     total = write_concat_list(pieces, lst, tmpdir, cancel)
     ext = os.path.splitext(out_path)[1].lower()
-    cmd = [tool("ffmpeg"), "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", "-nostats",
-           "-f", "concat", "-safe", "0", "-i", lst]
-    if chapters and ext in (".mkv", ".mp4", ".mov"):
+    flags = ext in (".mkv", ".mp4", ".mov")
+    cmd = [tool("ffmpeg"), "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", "-nostats"]
+    if flags and rotate % 360:     # a rotation flag on top of the file's own (shown turned, no re-encoding)
+        cmd += ["-display_rotation", str((s.clips[0].rotation - rotate) % 360)]
+    cmd += ["-f", "concat", "-safe", "0", "-i", lst]
+    if chapters and flags:
         meta = os.path.join(tmpdir, "chapters.txt")
         write_chapters(s, meta)
         cmd += ["-i", meta, "-map_metadata", "1", "-map_chapters", "1"]
     cmd += ["-map", "0:v:0", "-c:v", "copy", "-an", "-sn", "-dn", "-avoid_negative_ts", "make_zero"]
+    if flags and shape in SHAPE_FLAGS:    # "show this picture as 16:9 / 4:3" (pixels unchanged)
+        cmd += ["-aspect", SHAPE_FLAGS[shape]]
     if ext == ".avi":
         cmd += ["-fflags", "+genpts"]
     cmd += [out_path]
@@ -1304,15 +1345,17 @@ def _concat_copy(s: Session, pieces: list[Piece], out_path: str, tmpdir: str, pr
 
 
 def export_video(s: Session, out_path: str, progress=None, cancel: threading.Event | None = None,
-                 keep: np.ndarray | None = None, chapters: bool = True, chapters_txt: bool = True) -> dict:
-    """Stream-copy the kept frames into one file. Returns stats."""
+                 keep: np.ndarray | None = None, chapters: bool = True, chapters_txt: bool = True,
+                 shape: str = "auto", rotate: int = 0) -> dict:
+    """Stream-copy the kept frames into one file. Returns stats. In MKV (and MP4), shape "169" / "43"
+    and rotate (degrees clockwise) are stored as flags: the picture is shown corrected, pixels untouched."""
     pieces = build_pieces(s, keep)
     if not pieces:
         raise RuntimeError("Nothing to export - every part of the session is marked as cut.")
     tmpdir = _tmpdir_for(out_path)
     try:
         total = _concat_copy(s, pieces, out_path, tmpdir, progress, cancel, chapters,
-                             "Writing video (lossless copy)...")
+                             "Writing video (lossless copy)...", shape, rotate)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
     txt = save_chapters_txt(s, out_path, keep) if chapters and chapters_txt and keep is None else None
@@ -1333,10 +1376,14 @@ def export_clip(s: Session, t0: float, t1: float, out_path: str, cancel=None) ->
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+SQUARE_PIXELS = "scale='trunc(iw*sar/2)*2':ih,setsar=1"   # non-square pixels -> the shape they are shown at
+
+
 def grab_frame_png(s: Session, t: float, width: int = 320) -> bytes:
     c, ts = s.locate(t)
     cmd = [tool("ffmpeg"), "-v", "error", "-nostdin", "-ss", f"{max(0.0, ts):.4f}", "-i", c.path,
-           "-frames:v", "1", "-an", "-vf", f"scale={width}:-2", "-f", "image2pipe", "-vcodec", "png", "pipe:1"]
+           "-frames:v", "1", "-an", "-vf", f"{SQUARE_PIXELS},scale={width}:-2", "-f", "image2pipe", "-vcodec", "png",
+           "pipe:1"]
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        stdin=subprocess.DEVNULL, **_popen_kwargs())
     return p.stdout
