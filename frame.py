@@ -124,6 +124,13 @@ def content_in_frame(s: dc.Session, fs: FrameSettings, W: int, H: int) -> tuple[
     return fit(pw / ph, W, H)
 
 
+def zero_pts(s: dc.Session) -> str:
+    """Timestamps from 0. FFmpeg's joining already starts at 0; the extra reset is kept for recordings
+    whose files all have the same size, but dropped when sizes differ: FFmpeg rebuilds its filters when the
+    size changes, and the reset would then start again from 0 and swallow the later files."""
+    return "setpts=PTS" if s.shapes() else "setpts=PTS-STARTPTS"
+
+
 def geo_filters(s: dc.Session, fs: FrameSettings) -> list[str]:
     """Steps 1-5: from a decoded frame to the picture that is exported (at the recording's resolution)."""
     f = []

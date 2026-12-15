@@ -131,7 +131,7 @@ def probe(path: str) -> dict:
     j = json.loads(out)
     st = j["streams"][0]
     a, b = st["avg_frame_rate"].split("/")
-    return {"w": st["width"], "h": st["height"], "fps": float(a) / float(b), "dur": float(j["format"]["duration"])}
+    return {"w": st["width"], "h": st["height"], "fps": float(a) / float(b), "dur": float(j["format"].get("duration") or 0)}
 
 
 def tiny_models(d: str) -> str | None:

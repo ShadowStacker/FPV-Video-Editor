@@ -167,7 +167,7 @@ def _filters(s: dc.Session, cs: ClipSettings) -> str:
     cw, ch = fr.content_in_frame(s, fs, w, h)
     c = s.clips[0]
     g = fr.geo_filters(s, fs)
-    f = ["setpts=PTS-STARTPTS", f"fps={fps:.4f}"] + g
+    f = [fr.zero_pts(s), f"fps={fps:.4f}"] + g
     if g or (cw, ch) != ((c.width or cw), (c.height or ch)):
         f.append(f"scale={cw}:{ch}:flags=lanczos")
     if cs.grain:   # after resizing (cheaper): smooth the grain so less changes from frame to frame

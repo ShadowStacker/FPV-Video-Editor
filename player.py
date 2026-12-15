@@ -93,8 +93,11 @@ class Player:
         dc.write_concat_list(pieces, lst, d)
         self.o0 = o
         w, h = self.size
-        vf = (f"setpts=(PTS-STARTPTS)/{self.speed:g},fps={DISPLAY_FPS:g},"
-              f"scale={w}:{h}:flags=bilinear,format=rgb24")
+        mixed = bool(self.s.shapes())         # files of different sizes: fitted into one frame
+        vf = (f"setpts=({'PTS' if mixed else 'PTS-STARTPTS'})/{self.speed:g},fps={DISPLAY_FPS:g},"
+              + (f"{dc.SQUARE_PIXELS},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bilinear,"
+                 f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2," if mixed else f"scale={w}:{h}:flags=bilinear,")
+              + "format=rgb24")
         cmd = [dc.tool("ffmpeg"), "-v", "error", "-nostdin", "-ss", f"{o:.4f}", "-f", "concat", "-safe", "0",
                "-i", lst, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24",
                "pipe:1"]

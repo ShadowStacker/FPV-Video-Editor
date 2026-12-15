@@ -460,7 +460,7 @@ def pre_filters(s: dc.Session, es: EnhanceSettings, fps: float, gpu_dn: bool = F
     ww, wh = work_size(s, es)
     c = s.clips[0]
     g = geo(s, es)
-    f = ["setpts=PTS-STARTPTS", f"fps={fps:.6f}"] + g  # constant frame rate from the first frame (DVRs skip frames)
+    f = [fr.zero_pts(s), f"fps={fps:.6f}"] + g  # constant frame rate from the first frame (DVRs skip frames)
     if g or (ww, wh) != (c.width, c.height):
         f.append(f"scale={ww}:{wh}:flags=area")
     return f + clean_filters(es, gpu_dn)
@@ -801,13 +801,13 @@ def _part_cmd(lst: str, a: float, length: float, n_parts: int, vf: list[str], gp
 
 
 def _src_cmd(lst: str, a: float, length: float, n_parts: int, fps: float, size: tuple[int, int],
-             geo_vf: list[str] = ()) -> list[str]:
+             geo_vf: list[str] = (), zero: str = "setpts=PTS-STARTPTS") -> list[str]:
     """Decode (part of) the export at a constant frame rate as raw RGB frames on stdout."""
     cmd = [dc.tool("ffmpeg"), "-y", "-v", "error", "-nostdin"]
     if n_parts > 1:
         cmd += ["-ss", f"{a:.4f}", "-t", f"{length:.4f}"]
     return cmd + ["-f", "concat", "-safe", "0", "-i", lst, "-map", "0:v:0", "-an", "-sn", "-dn",
-                  "-vf", ",".join(["setpts=PTS-STARTPTS", f"fps={fps:.6f}", *geo_vf,
+                  "-vf", ",".join([zero, f"fps={fps:.6f}", *geo_vf,
                                    f"scale={size[0]}:{size[1]}:flags=area", "format=rgb24"]),
                   "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
 
@@ -1122,7 +1122,7 @@ def _quick(s, es, enc, lst, duration, src_fps, gpu_dn, out_path, tmp, progress, 
                 fracs[k] = min(1.0, i / expect)
                 if i % 10 == 0:
                     report()
-            _pump(_src_cmd(lst, a, length, len(parts), src_fps, size, geo(s, es)),
+            _pump(_src_cmd(lst, a, length, len(parts), src_fps, size, geo(s, es), fr.zero_pts(s)),
                   _sink_cmd(size, src_fps, vf_b, gpu_dn) + tail, size, ctx.chain(k, a), cancel, tick)
             return out
         cmd = _part_cmd(lst, a, length, len(parts), vf, gpu_dn) + tail
@@ -1195,7 +1195,7 @@ def _ai_pipeline(s, es, enc, lst, duration, src_fps, out_fps, gpu_dn, out_path, 
         try:
             if ctx is not None:
                 expect = max(1.0, length * src_fps)
-                _pump(_src_cmd(lst, a, length, len(parts), src_fps, size, geo(s, es)),
+                _pump(_src_cmd(lst, a, length, len(parts), src_fps, size, geo(s, es), fr.zero_pts(s)),
                       _sink_cmd(size, src_fps, vf_b, gpu_dn) + out, size, ctx.chain(k, a), cancel,
                       lambda i: pr.prep_frac.__setitem__(k, min(1.0, i / expect)))
             else:
@@ -1463,7 +1463,7 @@ def _render_frame(s: dc.Session, t: float, es: EnhanceSettings, work: str, cance
         ww, wh = work_size(s, es)
         vf_b = ([f"scale={ww}:{wh}:flags=area"] if size != (ww, wh) else []) + clean_filters(es, gpu_dn)
         ctx = _FrameCtx(es, src_fps, None, [mdl.load(m) for m in cleanups(es)])
-        _pump(_src_cmd(lst, 0, 0, 1, src_fps, size, geo(s, es)),
+        _pump(_src_cmd(lst, 0, 0, 1, src_fps, size, geo(s, es), fr.zero_pts(s)),
               _sink_cmd(size, src_fps, vf_b, gpu_dn) + ["-q:v", "2", *dc.passthrough_args(), "-start_number",
                                                         "1", os.path.join(pre, "%08d.jpg")],
               size, ctx.chain(0, 0.0), cancel)
